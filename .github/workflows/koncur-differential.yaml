@@ -131,7 +131,8 @@ jobs:
           cat > /tmp/koncur/.koncur/config/target-kantra.yaml << EOF
           type: kantra
           kantra:
-            javaProviderImage: localhost/java-provider:test
+            javaProvider: native
+            javaNativeProviderImage: localhost/java-provider:test
             mavenSettings: ${{ runner.temp }}/settings.xml
           EOF
 

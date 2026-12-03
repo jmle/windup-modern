@@ -112,6 +112,10 @@ jobs:
           kind load image-archive /tmp/java-provider.tar --name koncur-test
           rm /tmp/java-provider.tar
 
+      - name: Enable native Java provider on Tackle CR
+        run: |
+          kubectl patch tackle tackle -n konveyor-tackle --type merge -p '{"spec":{"feature_java_native_provider":true,"provider_java_native_image_fqin":"localhost/java-provider:test"}}' || true
+
       - name: Start port-forward
         run: |
           kubectl port-forward -n konveyor-tackle svc/tackle-hub 8081:8080 &
@@ -156,8 +160,8 @@ jobs:
           tackleHub:
             url: http://localhost:8081
             mavenSettings: ${{ runner.temp }}/settings.xml
-            images:
-              javaProvider: localhost/java-provider:test
+            extensions:
+              - javanative
           EOF
 
       - name: Regenerate outputs with the new provider (via Hub)
