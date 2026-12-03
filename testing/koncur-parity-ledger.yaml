@@ -30,8 +30,8 @@ baseline:
   # "latest" resolved to on 2026-11-06 so the ruleset version is reproducible. NOTE: koncur's own golden
   # generation tracks mutable :latest, so for a zero-skew run the goldens should be regenerated at this
   # same digest; our differential/hub workflows pin kantra + ruleset extraction to it.
-  ruleset_ref: quay.io/konveyor/kantra@sha256:c57b12b64809017b8f8099da41f908e970343d79fda66f72409cc0aa23e9d3b2
-  kantra_image: quay.io/konveyor/kantra@sha256:c57b12b64809017b8f8099da41f908e970343d79fda66f72409cc0aa23e9d3b2
+  ruleset_ref: quay.io/konveyor/kantra:v0.11.1
+  kantra_image: quay.io/konveyor/kantra:v0.11.1
   java_provider_image: built-from-source per run (Dockerfile.kantra -> localhost/java-provider:test)
 
 # Delta re-sync log (newest first). A re-sync re-runs only the tests whose golden changed and carries

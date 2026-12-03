@@ -28,7 +28,7 @@ jobs:
       # Pinned kantra image (bundles rulesets at /opt/rulesets) for the triage's java-rule scoping.
       # Keep in sync with the ledger baseline.ruleset_ref. (The Hub analysis itself uses the analyzer
       # addon image; this pin only governs the ruleset version used to classify java vs builtin rules.)
-      KANTRA_IMAGE: quay.io/konveyor/kantra@sha256:c57b12b64809017b8f8099da41f908e970343d79fda66f72409cc0aa23e9d3b2
+      KANTRA_IMAGE: quay.io/konveyor/kantra:v0.11.1
     steps:
       - name: Checkout (this repo — triage script + ledger)
         uses: actions/checkout@v4

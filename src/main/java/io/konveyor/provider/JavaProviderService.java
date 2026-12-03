@@ -5,6 +5,7 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.Value;
 import io.grpc.stub.StreamObserver;
 import io.konveyor.provider.buildtool.MavenArtifactDownloader;
+import io.konveyor.provider.buildtool.MavenSettingsContext;
 import io.konveyor.provider.grpc.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -280,14 +281,18 @@ public class JavaProviderService extends ProviderServiceGrpc.ProviderServiceImpl
         }
     }
 
-    private void configureMavenSettings(Config config) {
+    private void configureMavenSettings(Config config) throws IOException {
         String mavenCacheDir = WorkspaceContext.extractStringConfig(config, "mavenCacheDir");
+        String mavenSettingsFile = WorkspaceContext.extractStringConfig(config, "mavenSettingsFile");
+        String mavenCaFile = WorkspaceContext.extractStringConfig(config, "mavenCaFile");
+        boolean mavenInsecure = WorkspaceContext.extractBoolConfig(config, "mavenInsecure");
 
         if (mavenCacheDir != null) {
             System.setProperty("maven.repo.local", mavenCacheDir);
             LOG.info("Using custom Maven local repository: {}", mavenCacheDir);
         }
 
+        MavenSettingsContext.initialize(mavenSettingsFile, mavenCaFile, mavenInsecure, mavenCacheDir);
         String httpProxy = null;
         String httpsProxy = null;
         String noProxy = null;

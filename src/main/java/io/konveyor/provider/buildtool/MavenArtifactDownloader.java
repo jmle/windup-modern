@@ -95,6 +95,7 @@ public class MavenArtifactDownloader {
         session.setLocalRepositoryManager(system.newLocalRepositoryManager(session, localRepo));
         // Air-gapped / offline support: resolve only from the local cache when requested.
         session.setOffline(Boolean.getBoolean("maven.offline"));
+        MavenSettingsContext.getInstance().applyToSession(session);
 
         // Aether coordinate form: groupId:artifactId:extension:version
         String coordsStr = coords.groupId() + ":" + coords.artifactId() + ":" + coords.type()
@@ -103,9 +104,8 @@ public class MavenArtifactDownloader {
         Artifact artifact = new DefaultArtifact(coordsStr);
         ArtifactRequest request = new ArtifactRequest();
         request.setArtifact(artifact);
-        request.setRepositories(List.of(
-                new RemoteRepository.Builder("central", "default",
-                        "https://repo.maven.apache.org/maven2/").build()));
+        request.setRepositories(
+                MavenSettingsContext.getInstance().getEffectiveRepositories(List.of()));
 
         ArtifactResult result = system.resolveArtifact(session, request);
         return result.getArtifact().getFile().toPath();

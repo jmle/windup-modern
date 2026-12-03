@@ -159,7 +159,8 @@ public class DependencyResolver {
 
         RepositorySystem repoSystem = newRepositorySystem();
         DefaultRepositorySystemSession session = newSession(repoSystem);
-        List<RemoteRepository> remoteRepos = List.of(MAVEN_CENTRAL);
+        MavenSettingsContext.getInstance().applyToSession(session);
+        List<RemoteRepository> remoteRepos = MavenSettingsContext.getInstance().getEffectiveRepositories(List.of());
 
         int downloaded = 0;
         int failed = 0;

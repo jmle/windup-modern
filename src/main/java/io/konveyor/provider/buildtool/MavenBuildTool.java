@@ -520,19 +520,19 @@ public class MavenBuildTool implements BuildTool {
         session.setLocalRepositoryManager(system.newLocalRepositoryManager(session, localRepo));
         session.setConfigProperty("aether.connector.connectTimeout", 10_000);
         session.setConfigProperty("aether.connector.requestTimeout", 30_000);
+        MavenSettingsContext.getInstance().applyToSession(session);
         return session;
     }
 
     private List<RemoteRepository> buildRemoteRepos(Model model) {
         List<RemoteRepository> repos = new ArrayList<>();
-        if (model.getRepositories() != null) {
+        if (model != null && model.getRepositories() != null) {
             for (org.apache.maven.model.Repository repo : model.getRepositories()) {
                 repos.add(new RemoteRepository.Builder(
                         repo.getId(), "default", repo.getUrl()).build());
             }
         }
-        repos.add(MAVEN_CENTRAL);
-        return repos;
+        return MavenSettingsContext.getInstance().getEffectiveRepositories(repos);
     }
 
     @Override

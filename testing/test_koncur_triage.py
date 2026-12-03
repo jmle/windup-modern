@@ -221,6 +221,31 @@ class JavaRuleScopingTests(unittest.TestCase):
         divs = kt.diff_test("t", golden, actual, cfg)
         self.assertEqual([d.rule for d in divs], ["mystery-rule"])
 
+    def test_main_cli_builtin_gating_default(self):
+        import tempfile, os, yaml
+        td = tempfile.mkdtemp()
+        rs_dir = self._rulesets_dir()
+        ledger_f = os.path.join(td, "ledger.yaml")
+        golden_f = os.path.join(td, "golden.yaml")
+        actual_f = os.path.join(td, "actual.yaml")
+        with open(ledger_f, "w") as f:
+            yaml.safe_dump({"entries": []}, f)
+        # golden has builtin incident; actual is empty -> builtin diverges
+        data = [ruleset("rs", {"builtin-only": {"incidents": [incident("file:///app/x.properties", 0)]}})]
+        with open(golden_f, "w") as f:
+            yaml.safe_dump(data, f)
+        with open(actual_f, "w") as f:
+            yaml.safe_dump([ruleset("rs", {})], f)
+        # By default (without --skip-builtin), builtin divergence is NOT skipped -> fails (code 1)
+        rc_default = kt.main(["--ledger", ledger_f, "--test", "t",
+                              "--golden", golden_f, "--actual", actual_f,
+                              "--rulesets", rs_dir])
+        self.assertEqual(rc_default, 1)
+        # With --skip-builtin, builtin divergence is skipped -> passes (code 0)
+        rc_skip = kt.main(["--ledger", ledger_f, "--test", "t",
+                           "--golden", golden_f, "--actual", actual_f,
+                           "--rulesets", rs_dir, "--skip-builtin"])
+        self.assertEqual(rc_skip, 0)
 
 if __name__ == "__main__":
     unittest.main()

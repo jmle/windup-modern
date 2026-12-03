@@ -93,6 +93,15 @@ public class WorkspaceContext {
                 .map(com.google.protobuf.Value::getStringValue)
                 .toList();
     }
+    static boolean extractBoolConfig(Config config, String key) {
+        if (!config.hasProviderSpecificConfig()) return false;
+        var fields = config.getProviderSpecificConfig().getFieldsMap();
+        var value = fields.get(key);
+        if (value == null) return false;
+        if (value.hasBoolValue()) return value.getBoolValue();
+        if (value.hasStringValue()) return Boolean.parseBoolean(value.getStringValue());
+        return false;
+    }
 
     public String getBuiltinLocation() {
         if (archiveProjectDir != null) {
@@ -238,16 +247,17 @@ public class WorkspaceContext {
     }
 
     private void indexArchive(Path archivePath) throws IOException {
-        Path parentDir = archivePath.getParent();
-        try {
-            Path testFile = parentDir.resolve(".write-test-" + id);
-            Files.writeString(testFile, "");
-            Files.delete(testFile);
-            archiveProjectDir = parentDir.resolve("java-project");
-        } catch (IOException e) {
-            archiveProjectDir = Files.createTempDirectory("java-project-");
+        Path parentDir = archivePath.toAbsolutePath().getParent();
+        if (parentDir == null) {
+            throw new IOException("Cannot determine parent directory for archive: " + archivePath);
         }
-        Files.createDirectories(archiveProjectDir);
+        archiveProjectDir = parentDir.resolve("java-project");
+        try {
+            Files.createDirectories(archiveProjectDir);
+        } catch (IOException e) {
+            throw new IOException("Cannot decompile binary archive " + archivePath +
+                    ": cannot create directory " + archiveProjectDir, e);
+        }
         tempDirs.add(archiveProjectDir);
 
         var decompiler = new VineflowerDecompiler();

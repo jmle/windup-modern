@@ -302,9 +302,10 @@ def main(argv=None):
     ap.add_argument("--allow-known", action="store_true",
                     help="treat ledger-tracked java-wrong as expected (non-failing)")
     ap.add_argument("--rulesets",
-                    help="path to the rulesets dir; scope the diff to java-provider rules "
-                         "(java.referenced / java.dependency), ignoring builtin-only rules so "
-                         "ruleset/analyzer-version skew doesn't masquerade as a provider divergence")
+                    help="path to the rulesets dir for rule capability classification")
+    ap.add_argument("--skip-builtin", action="store_true",
+                    help="skip confirmed builtin-only rules when --rulesets is provided "
+                         "(default: False; compares all rules including builtin rules)")
     args = ap.parse_args(argv)
 
     ledger, cfg = load_ledger(args.ledger)
@@ -315,12 +316,14 @@ def main(argv=None):
         java_ids, all_ids = load_rule_capabilities(args.rulesets)
         if not all_ids:
             # Parsed no rules at all (wrong/empty path) -> don't scope; compare all.
-            print(f"WARNING: no rules found under {args.rulesets}; NOT scoping (comparing all rules) "
-                  f"to avoid masking divergences.\n", file=sys.stderr)
-        else:
+            print(f"WARNING: no rules found under {args.rulesets}; comparing all rules.\n", file=sys.stderr)
+        elif args.skip_builtin:
             cfg["skip_rule_ids"] = all_ids - java_ids  # confirmed builtin-only
             print(f"Scoping to java-provider rules: {len(java_ids)} java / {len(all_ids)} total; "
                   f"skipping {len(cfg['skip_rule_ids'])} builtin-only rules (from {args.rulesets})\n")
+        else:
+            print(f"Comparing all rules including builtin: {len(java_ids)} java / {len(all_ids)} total "
+                  f"(from {args.rulesets})\n")
     with open(args.golden) as f:
         golden = yaml.safe_load(f)
     with open(args.actual) as f:

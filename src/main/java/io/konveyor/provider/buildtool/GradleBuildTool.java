@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -288,10 +289,17 @@ public class GradleBuildTool implements BuildTool {
 
     List<String> runCommand(List<String> command, Path projectDir) {
         try {
-            ProcessBuilder pb = new ProcessBuilder(command)
+            List<String> effectiveCommand = new ArrayList<>(command);
+            if (MavenSettingsContext.getInstance().isInsecure() && !effectiveCommand.contains("--insecure")) {
+                effectiveCommand.add("--insecure");
+            }
+            ProcessBuilder pb = new ProcessBuilder(effectiveCommand)
                     .directory(projectDir.toFile())
                     .redirectErrorStream(false);
-
+            Map<String, String> gradleEnv = MavenSettingsContext.getInstance().getGradleEnvironment();
+            if (!gradleEnv.isEmpty()) {
+                pb.environment().putAll(gradleEnv);
+            }
             Process process = pb.start();
             List<String> output = new ArrayList<>();
 
