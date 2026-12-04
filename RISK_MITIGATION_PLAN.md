@@ -104,7 +104,22 @@ Status: **done 2026-12-04**, except the koncur `tackle-testapp-*` gate, which ne
 3. Add `acmeair-webapp` (binary WAR) to the kantra run with `forceLocal: false` (container mode), so binary + builtin is covered on both paths.
 4. Enable the same workflows on `konveyor-ecosystem/java-analyzer-provider` once green on the fork.
 
+**What was done.**
+- Both workflows now build the artifacts under test from the branches: kantra binary from `jmle/kantra@feature-java-native-provider` (`RUNNER_IMG` pinned to `kantra:v0.11.1` so container mode still extracts the pinned rulesets), koncur from `jmle/koncur@feature-java-provider-selection`.
+- The branch operator cannot be published as an OLM index (`make hub-install` fetches `konveyor/tackle2-operator/<ref>` and an index tag). The hub job keeps the released OLM install and applies `.github/ci/javanative-extension.yaml` directly: the operator template's CR with the local provider image, provider name `java`, and a never-matching selector. Operator-side flag → CR creation remains covered by the local cluster run; when the operator lands in an index, switch this back to `feature_java_native_provider: true`.
+- CLI container mode covers binary input already: koncur passes `--run-local=false`, and kantra mounts the input directory read-write (`%s:%s:z`), so `java-project` beside the WAR is writable. `acmeair-webapp` runs on both paths.
+- koncur gap fixed on the branch: `koncur generate` did not apply the "Maven coordinates are not supported for kantra" skip that `koncur run` has, so the CLI run reported a bogus failure for `tackle-testapp-binary` and left a stale golden for triage. Commit `8c038ed` applies the same skip in generate; the hub path still runs that test.
+- First rerun found a **regression from W1**: `MavenBuildTool.buildRemoteRepos` lost its unconditional Central entry, so a pom that declares its own `<repository>` (tackle-testapp-public) resolved only against it. BOM imports (jackson-bom, spring-data-bom) failed, version-less dependencies were skipped, and `tackle-testapp-*` diverged. Fixed, with a regression test (`declaredRepositoryDoesNotReplaceCentral`).
+- Ledger: `tackle-testapp-configuration-utils-module` accepted as benign baseline drift. `tackle-testapp-public@ci-2024` ships a `configuration-utils` module that the committed goldens predate (they contain no incident for any `configuration-utils` path, including its pom.xml). Regenerating the goldens at the pinned tag removes it.
+- Gates pass `--allow-known`, so ledger-tracked `java-wrong` entries (tomcat-legacy, awaiting W8) do not fail the run; untracked divergences still fail.
+
 **Acceptance.** Both differential workflows green for 10 consecutive nightly runs, including `tackle-testapp-*` and `acmeair-webapp`, with builtin rules compared.
+
+**Status 2026-12-04.** CLI differential green (run 47358826867): triage exit 0, all divergences EXPLAINED
+(daytrader 13, seam-booking 278, tackle-testapp-package-filter 1, tackle-testapp-with-deps 2),
+`tackle-testapp-binary` correctly skipped for kantra, `acmeair-webapp` clean, tomcat-legacy tracked
+KNOWN_BUG tolerated via `--allow-known`. Hub differential is still running; record its result here when
+it lands. The 10-consecutive-nightly requirement is not something a single dispatch can satisfy.
 
 **Depends on** W1 for the `tackle-testapp-*` part.
 
