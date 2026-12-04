@@ -135,6 +135,11 @@ it lands. The 10-consecutive-nightly requirement is not something a single dispa
 2. If any app exceeds ~50% of the 8-minute budget, return from `Init` after source-file discovery and do symbol indexing in the background. Make `evaluate`/`getDependencies` block on a per-workspace future (`WorkspaceContext` already uses `depResolutionFuture` for dependencies; follow the same pattern). Report progress through `streamPrepareProgress` (currently a stub at `JavaProviderService` ~line 232) if the engine consumes it; check `analyzer-lsp/provider/grpc` for the client side before implementing.
 3. Never return partial results: evaluation must wait for indexing to finish, with its own timeout and a clear error.
 
+**Measured 2026-12-04.** `openmrs-core@koncur-ci-2026` (1257 Java files): source-only, container mode,
+`Init` → `Workspace 1 indexed: 230205 symbols` = **2.5 s** (15:53:05.028 → 15:53:07.526), whole
+kantra analysis 90 s wall. That is 0.5 % of the 8-minute init budget, so the synchronous indexing path
+is not the expected failure mode. daytrader and coolstore not yet measured; peak heap still unknown.
+
 **Acceptance.** Recorded Init times for the three apps. If async was implemented: unit test proving `evaluate` called during indexing returns complete results, plus a koncur `openmrs` run through the hub that completes without hitting the init timeout.
 
 ---
