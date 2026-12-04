@@ -55,7 +55,15 @@ jobs:
         run: pip install pyyaml
 
       - name: Build fat JAR
-        run: mvn package -DskipTests -q
+        run: |
+          # Maven Central intermittently fails to serve an artifact descriptor for the build extension
+          # (observed for os-maven-plugin twice in a row); retry instead of failing the nightly.
+          for attempt in 1 2 3; do
+            if mvn package -DskipTests -q; then exit 0; fi
+            echo "mvn package failed (attempt $attempt); retrying in 15s"
+            sleep 15
+          done
+          exit 1
 
       - name: Build Java provider image
         run: podman build -f Dockerfile.kantra -t localhost/java-provider:test .

@@ -49,8 +49,12 @@ jobs:
         run: gradle --version
 
       - name: Run gated Gradle tests
-        run: >-
-          mvn -B
-          -Dtest=GradleResolutionTest,GradleSourceResolutionTest,GradleKotlinDslTest
-          -Dsurefire.failIfNoTests=false
-          test
+        run: |
+          # os-maven-plugin descriptor resolution has flaked on Central; retry before failing.
+          for attempt in 1 2 3; do
+            if mvn -B -Dtest=GradleResolutionTest,GradleSourceResolutionTest,GradleKotlinDslTest \
+                -Dsurefire.failIfNoTests=false test; then exit 0; fi
+            echo "gradle test run failed (attempt $attempt); retrying in 15s"
+            sleep 15
+          done
+          exit 1
