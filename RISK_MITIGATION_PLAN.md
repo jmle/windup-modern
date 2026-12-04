@@ -189,7 +189,24 @@ request/limit pair once full-mode heap is measured (W8 corpus).
 2. Stop mutating JVM-global properties for per-workspace values. `maven.repo.local` and `maven.offline` become fields on the per-workspace context; the `System.getProperty("maven.repo.local")` reads in `MavenBuildTool.getLocalRepoPath`, `DependencyResolver` and `MavenArtifactDownloader` read from it instead. CA trust: give Aether a per-session SSL context (`aether.connector.https.cipherSuites` is not enough; use the transporter's `SSLContext` hook, or the `aether.transport.http.*` config keys of resolver 1.9.x) instead of `javax.net.ssl.trustStore`. Insecure mode must not touch `HttpsURLConnection` defaults.
 3. Proxy: pass the gRPC `Config.proxy` into the per-workspace Aether `ProxySelector`; keep `System.setProperty` only for Gradle subprocesses, via their environment (`GRADLE_OPTS`), not the provider JVM.
 
-**Acceptance.** New test in `WorkspaceConcurrencyTest`: two workspaces initialized concurrently with different `mavenCacheDir` and different mirror `settings.xml` each resolve only against their own mirror and local repo (assert via two in-process HTTP repos that record requests). `grep -n "System.setProperty" src/main/java` only shows Gradle-subprocess env construction or nothing.
+**Refactor sketch** (written after W1 landed, so the shape matches the current code):
+1. `MavenSettingsContext`: drop `INSTANCE`, `getInstance()` and `reset()`; keep `initialize(...)` as a factory
+   returning a fresh instance. Add instance accessors `getLocalRepoPath()` and `isOffline()` reading the
+   parsed settings (cacheDir wins, then `localRepository`), so callers stop reading system properties.
+2. `WorkspaceContext` owns the instance (`settings` field, built in the constructor after `configureProxy`
+   data is available) and passes it explicitly: `MavenBuildTool(settings)`, `DependencyResolver(settings)`,
+   `MavenArtifactDownloader(settings)`, `GradleBuildTool(settings, gradleEnv)`.
+3. remove per-workspace `System.setProperty` calls: `maven.repo.local`, `maven.offline`, `http(s).proxy*`,
+   `http.nonProxyHosts`. Proxy for Aether comes from the gRPC `Config.proxy` merged into the context's
+   `DefaultProxySelector`; Gradle gets it through `getGradleEnvironment()`.
+4. TLS: keep the CA truststore process-wide but *refuse* a second workspace that asks for a different CA
+   (log and fail `Init` with "provider already initialized with a different Maven CA"); this keeps the
+   global `javax.net.ssl.trustStore` but makes the assumption explicit. Insecure mode likewise applies
+   process-wide and must be identical across workspaces. Document that in the class javadoc.
+5. Tests: seed `WorkspaceConcurrencyTest` with two workspaces whose settings point at two in-process
+   mirrors; each must resolve only its own artifact and record its own cache dir. Assert no
+   `System.setProperty` remains in `buildtool/` or `JavaProviderService`.
+
 
 ---
 
