@@ -154,6 +154,9 @@ unit test plus the koncur openmrs hub run described there.
 
 ## W4 — JVM sizing (R4, High)
 
+Status: **done 2026-12-04** for the image/operator/kantra plumbing. Open: choose the final
+request/limit pair once full-mode heap is measured (W8 corpus).
+
 **Provenance.** `Dockerfile.kantra:47`: `exec java -XX:+UseZGC -XX:+ZGenerational -jar …`, no heap flags. Operator template `operator/roles/tackle/templates/customresource-extension-java-native.yml.j2` sets a 2.5Gi limit / 1.5Gi request and passes no JVM options. With no `-Xmx`, the JVM defaults to 25% of the container limit (JDK `MaxRAMPercentage` default; not measured here). Hub-captured `settings.yaml` contains no `jvmMaxMem`.
 
 **Change.**
@@ -162,7 +165,18 @@ unit test plus the koncur openmrs hub run described there.
 3. kantra containerless already passes `-Xmx` from `JVM_MAX_MEM` (`kantra/pkg/provider/env_local.go` `startNativeProvider`). Verify it, and add `-XX:+ExitOnOutOfMemoryError` there too.
 4. Use the W3 peak-heap numbers to set the default request/limit in `operator/roles/tackle/defaults/main.yml` (`provider_java_native_container_*`).
 
-**Acceptance.** In a running provider pod, `jcmd 1 VM.flags` (or the startup log) shows the expected max heap. `openmrs` analysis completes without OOM under the default limits.
+**What was done.**
+- `Dockerfile.kantra` and `Dockerfile` set `ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75
+  -XX:+ExitOnOutOfMemoryError"`. The wrapper keeps only the ZGC flags, so Kubernetes env replaces the
+  heap defaults cleanly.
+- Operator: `provider_java_native_jvm_options` (same default) and a `JAVA_TOOL_OPTIONS` env on the
+  javanative Extension CR, so a Tackle CR can override it.
+- kantra containerless adds `-XX:+ExitOnOutOfMemoryError` next to the `JVM_MAX_MEM` `-Xmx`.
+- Evidence: `podman run --memory=2g … java -XX:+PrintFlagsFinal -version` reports
+  `MaxHeapSize = 1610612736` (75 %), `MaxRAMPercentage = 75`, `ExitOnOutOfMemoryError = true`, all
+  sourced from the environment. openmrs (230k symbols) completes under `-Xmx384m`.
+
+**Acceptance.** In a running provider pod, `jcmd 1 VM.flags` (or the startup log) shows the expected max heap. `openmrs` analysis completes without OOM under the default limits. (Flag verification done outside the pod; pod-level check lands with the next cluster run.)
 
 ---
 
