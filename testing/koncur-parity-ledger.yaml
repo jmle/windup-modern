@@ -186,6 +186,25 @@ entries:
     evidence: FAILING_TESTS.md#3-petclinic
     status: excluded
 
+  - id: tackle-testapp-configuration-utils-module
+    tests: [tackle-testapp-package-filter, tackle-testapp-with-deps]
+    rule: local-storage-00001
+    direction: [java-more, java-fewer]
+    classification: benign
+    summary: >
+      tackle-testapp-public@ci-2024 (7e7a508, PR #3 "gradle-support") ships a configuration-utils
+      module: configuration-utils/pom.xml plus
+      io/konveyor/demo/config/ApplicationConfiguration.java. The committed goldens predate that
+      content: they contain no incident for any configuration-utils path, including the module's
+      pom.xml that a fresh run reports through discover-maven-xml. At the pinned tag the same class
+      is both module source and the io.konveyor.demo:configuration-utils dependency, so the provider
+      reports the source match (java-more, line 20) while the dependency copy no longer pairs with
+      the golden's m2 incident (java-fewer on the per-file dependency key). Regenerating the goldens
+      at the pinned tag removes the divergence; accepted until then.
+    evidence: [GH run 47352147094, local repro after the Central repository fix]
+    status: accepted
+    first_seen: 2026-12-04
+
   # NOTE: the earlier speculative `delta-*` / `drift-*` entries (Quarkus 3.40 baselines, new OpenJDK
   # rules, hibernate-orm7, quarkus maven-tooling message/link drift, tackle labelSelector,
   # nerd-dinner-full, "update test results") were removed. They were artifacts of the STALE forked

@@ -1,11 +1,16 @@
 package io.konveyor.provider.buildtool;
 
+import org.apache.maven.model.Model;
+import org.apache.maven.model.Repository;
+import org.eclipse.aether.repository.RemoteRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -17,6 +22,21 @@ class MavenBuildToolTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void declaredRepositoryDoesNotReplaceCentral() {
+        MavenSettingsContext.reset();
+        Model model = new Model();
+        Repository declared = new Repository();
+        declared.setId("corp");
+        declared.setUrl("https://repo.corp.internal/maven2");
+        model.setRepositories(List.of(declared));
+
+        List<RemoteRepository> repos = new MavenBuildTool().buildRemoteRepos(model);
+
+        assertThat(repos).extracting(RemoteRepository::getId)
+                .contains("corp", "central");
+    }
 
     @Test
     void shouldResolveJarPathInLocalRepo() throws Exception {

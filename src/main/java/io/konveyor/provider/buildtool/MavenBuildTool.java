@@ -524,7 +524,7 @@ public class MavenBuildTool implements BuildTool {
         return session;
     }
 
-    private List<RemoteRepository> buildRemoteRepos(Model model) {
+    List<RemoteRepository> buildRemoteRepos(Model model) {
         List<RemoteRepository> repos = new ArrayList<>();
         if (model != null && model.getRepositories() != null) {
             for (org.apache.maven.model.Repository repo : model.getRepositories()) {
@@ -532,7 +532,12 @@ public class MavenBuildTool implements BuildTool {
                         repo.getId(), "default", repo.getUrl()).build());
             }
         }
-        return MavenSettingsContext.getInstance().getEffectiveRepositories(repos);
+        // Always include Central: a project-declared repository supplements it, it does not replace it.
+        repos.add(MAVEN_CENTRAL);
+        List<RemoteRepository> effective = MavenSettingsContext.getInstance().getEffectiveRepositories(repos);
+        LOG.debug("Remote repositories for resolution: {}", effective.stream()
+                .map(r -> r.getId() + "=" + r.getUrl()).toList());
+        return effective;
     }
 
     @Override

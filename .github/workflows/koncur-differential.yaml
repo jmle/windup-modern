@@ -171,9 +171,12 @@ jobs:
               rm -f "$golden"; continue
             fi
             echo "::group::triage $t"
+            # --allow-known tolerates ledger-tracked java-wrong entries (currently the
+            # tomcat-legacy BOM/line-number fixes awaiting E2E, W8). Untracked divergences
+            # still fail the run.
             python3 "$GITHUB_WORKSPACE/testing/koncur_triage.py" \
               --ledger "$GITHUB_WORKSPACE/testing/koncur-parity-ledger.yaml" \
-              --test "$t" --golden "$golden" --actual "$f" $RS_ARG \
+              --test "$t" --golden "$golden" --actual "$f" $RS_ARG --allow-known \
               | tee "/tmp/triage-reports/$t.txt"
             rc=${PIPESTATUS[0]}
             echo "::endgroup::"
