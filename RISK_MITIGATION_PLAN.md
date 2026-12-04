@@ -116,11 +116,13 @@ Status: **done 2026-12-04**, except the koncur `tackle-testapp-*` gate, which ne
 
 **Acceptance.** Both differential workflows green for 10 consecutive nightly runs, including `tackle-testapp-*` and `acmeair-webapp`, with builtin rules compared.
 
-**Status 2026-12-04.** CLI differential green (run 47358826867): triage exit 0, all divergences EXPLAINED
-(daytrader 13, seam-booking 278, tackle-testapp-package-filter 1, tackle-testapp-with-deps 2),
-`tackle-testapp-binary` correctly skipped for kantra, `acmeair-webapp` clean, tomcat-legacy tracked
-KNOWN_BUG tolerated via `--allow-known`. Hub differential is still running; record its result here when
-it lands. The 10-consecutive-nightly requirement is not something a single dispatch can satisfy.
+**Status 2026-12-04.** CLI differential green (run 47367794989): triage exit 0, all divergences
+EXPLAINED (daytrader 13, seam-booking 278, tackle-testapp-package-filter 1, tackle-testapp-with-deps 2),
+`tackle-testapp-binary` skipped for kantra, `acmeair-webapp` clean. Hub differential reached a single
+remaining divergence after the two provider fixes: `tackle-testapp-binary` `observability-0100` java-more
+(the WAR ships three actuator jars, Go reports one). Triaged as `go-wrong` in the ledger
+(`tackle-testapp-binary-actuator-dependency-count`); a confirmation dispatch is recorded here when it
+lands. The 10-consecutive-nightly requirement is not something a single dispatch can satisfy.
 
 **Depends on** W1 for the `tackle-testapp-*` part.
 

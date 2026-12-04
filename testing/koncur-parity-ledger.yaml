@@ -205,6 +205,21 @@ entries:
     status: accepted
     first_seen: 2026-12-04
 
+  - id: tackle-testapp-binary-actuator-dependency-count
+    test: tackle-testapp-binary
+    rule: observability-0100
+    direction: java-more
+    classification: go-wrong
+    summary: >
+      customers-tomcat-0.0.1-SNAPSHOT.war ships three jars that observability-0100 matches through
+      java.dependency: spring-boot-starter-actuator, spring-boot-actuator and
+      spring-boot-actuator-autoconfigure. The Go golden reports one incident (synthetic
+      pom.xml:69); the Java provider reports two (pom.xml:88 and pom.xml:0, the latter for the jar it
+      cannot map to a synthetic pom line). Two is closer to the archive contents; Go under-reports.
+    evidence: [GH run 47367788823 triage, unzip -l customers-tomcat-0.0.1-SNAPSHOT.war]
+    status: accepted
+    first_seen: 2026-12-04
+
   # NOTE: the earlier speculative `delta-*` / `drift-*` entries (Quarkus 3.40 baselines, new OpenJDK
   # rules, hibernate-orm7, quarkus maven-tooling message/link drift, tackle labelSelector,
   # nerd-dinner-full, "update test results") were removed. They were artifacts of the STALE forked
