@@ -127,8 +127,9 @@ through the hub in run 47375005864.
   -package-filter 1, -with-deps 2.
 - Ecosystem repo `konveyor-ecosystem/java-analyzer-provider` synced to `a841aea`, now `1c608ee`
   (2026-12-04). **Unit Tests green** twice, **Gradle Tests green** (7.6.4 and 9.0.0), **CLI differential
-  green** on the ecosystem repo (run 47386094501, triage exit 0, same EXPLAINED set); hub differential
-  re-dispatched as 47386761511 after the retry hardening. The push also exposed that Maven's decryption
+  green** on the ecosystem repo (run 47386094501, triage exit 0, same EXPLAINED set) and the **hub
+  differential green** there too (run 47386761511: 14 tests, 0 UNEXPLAINED / 0 PENDING / 0 KNOWN_BUG).
+  Schedules are active on that main, so the nightly streak starts from here. The push also exposed that Maven's decryption
   semantics matter on hosted runners: their ambient `~/.m2/settings.xml` carries an encrypted `github`
   server with no `settings-security.xml`; failing Init broke all 14 Init tests until the warn-and-drop
   fix (`a841aea`).
