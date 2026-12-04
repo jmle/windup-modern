@@ -66,7 +66,7 @@ This plan covers what must be true before the native provider can become the **d
 
 ## W1 — Maven settings parity (R1, High)
 
-Status: **done 2026-12-04**, except the koncur `tackle-testapp-*` gate, which needs W2's CI wiring.
+Status: **done 2026-12-04**, including the koncur `tackle-testapp-*` gate (hub run 47375005864).
 
 **Provenance.** `src/main/java/io/konveyor/provider/buildtool/MavenSettingsContext.java` parses `settings.xml` with `SettingsXpp3Reader` and builds Aether selectors by hand. `grep -rn "SettingsDecrypter\|settings-security" src/main/java` → no matches. `server.getPassword()` is passed raw to `AuthenticationBuilder.addPassword`. Profiles are activated only via `<activeProfiles>` and `activeByDefault`. No `${...}` interpolation. Only unit tests exist (`MavenSettingsContextTest`), no E2E against a real authenticated repo.
 
@@ -89,7 +89,8 @@ Status: **done 2026-12-04**, except the koncur `tackle-testapp-*` gate, which ne
 - Suite: 299 tests, 0 failures, 58 pre-existing skips.
 - Cluster E2E (minikube `test`, provider image with the change, identity `role: maven`): book-server analysis in `full` mode loaded `/shared/creds/maven/settings.xml`, resolved 37 dependencies through an authenticating mirror (166 authorized requests during the task), task `Succeeded`. Verified in `javanative.log`: `Loaded Maven settings from /shared/creds/maven/settings.xml`, `Maven CA certificate file … is empty; no custom truststore configured`, `Resolved 37 dependencies`.
 
-**Remaining.** The `tackle-testapp-*` hub run belongs to W2 (workflows must build from the branches first). Until it is green, treat that acceptance line as open.
+**Remaining.** None. `tackle-testapp-with-deps` (2 EXPLAINED), `-package-filter` (1) and `-binary` (1) pass
+through the hub in run 47375005864.
 
 ---
 
@@ -116,13 +117,16 @@ Status: **done 2026-12-04**, except the koncur `tackle-testapp-*` gate, which ne
 
 **Acceptance.** Both differential workflows green for 10 consecutive nightly runs, including `tackle-testapp-*` and `acmeair-webapp`, with builtin rules compared.
 
-**Status 2026-12-04.** CLI differential green (run 47367794989): triage exit 0, all divergences
-EXPLAINED (daytrader 13, seam-booking 278, tackle-testapp-package-filter 1, tackle-testapp-with-deps 2),
-`tackle-testapp-binary` skipped for kantra, `acmeair-webapp` clean. Hub differential reached a single
-remaining divergence after the two provider fixes: `tackle-testapp-binary` `observability-0100` java-more
-(the WAR ships three actuator jars, Go reports one). Triaged as `go-wrong` in the ledger
-(`tackle-testapp-binary-actuator-dependency-count`); a confirmation dispatch is recorded here when it
-lands. The 10-consecutive-nightly requirement is not something a single dispatch can satisfy.
+**Status 2026-12-04.** Both differentials green.
+- CLI run 47367794989 (commit cfc573c): triage exit 0; every divergence EXPLAINED (daytrader 13,
+  seam-booking 278, tackle-testapp-package-filter 1, tackle-testapp-with-deps 2); `tackle-testapp-binary`
+  skipped for kantra; `acmeair-webapp` clean.
+- Hub run 47375005864 (commit b71d758): 14 tests, 0 UNEXPLAINED / 0 PENDING / 0 KNOWN_BUG; EXPLAINED
+  daytrader 13, seam-booking 278, petclinic 6 (benign/excluded), tackle-testapp-binary 1,
+  -package-filter 1, -with-deps 2.
+- Still open by definition: **10 consecutive nightly runs**, and enabling the schedules on
+  `konveyor-ecosystem/java-analyzer-provider` (admin access confirmed; needs a PR/merge of this branch
+  there, since the workflows only run on schedule or dispatch).
 
 **Depends on** W1 for the `tackle-testapp-*` part.
 
