@@ -24,4 +24,5 @@ USER 1001
 ENV HOME=/addon
 EXPOSE 14651
 
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
 ENTRYPOINT ["java", "-XX:+UseZGC", "-XX:+ZGenerational", "-jar", "/usr/local/bin/java-provider.jar", "--port", "14651"]

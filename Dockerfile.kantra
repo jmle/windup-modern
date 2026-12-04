@@ -62,6 +62,9 @@ RUN chgrp -R 0 /addon && chmod -R g=u /addon
 USER 1001
 
 ENV HOME=/addon
+# Heap sizing: without a cap the JVM takes 25% of the container limit. Deployments override this with
+# JAVA_TOOL_OPTIONS (operator: provider_java_native_jvm_options); Kubernetes env replaces this value.
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
 EXPOSE 14651
 
 ENTRYPOINT ["java-external-provider"]
