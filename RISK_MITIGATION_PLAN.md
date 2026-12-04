@@ -112,6 +112,7 @@ Status: **done 2026-12-04**, except the koncur `tackle-testapp-*` gate, which ne
 - First rerun found a **regression from W1**: `MavenBuildTool.buildRemoteRepos` lost its unconditional Central entry, so a pom that declares its own `<repository>` (tackle-testapp-public) resolved only against it. BOM imports (jackson-bom, spring-data-bom) failed, version-less dependencies were skipped, and `tackle-testapp-*` diverged. Fixed, with a regression test (`declaredRepositoryDoesNotReplaceCentral`).
 - Ledger: `tackle-testapp-configuration-utils-module` accepted as benign baseline drift. `tackle-testapp-public@ci-2024` ships a `configuration-utils` module that the committed goldens predate (they contain no incident for any `configuration-utils` path, including its pom.xml). Regenerating the goldens at the pinned tag removes it.
 - Gates pass `--allow-known`, so ledger-tracked `java-wrong` entries (tomcat-legacy, awaiting W8) do not fail the run; untracked divergences still fail.
+- Hub run 47358833088 exposed a second parity bug: binary input (acmeair-webapp WAR) decompiled and indexed every dependency jar from WEB-INF/lib, so 1362 third-party classes became `java.referenced` incidents. The Go provider matches only the decompiled archive; dependency jars are now identified and reported through `GetDependencies` but not indexed. See `WorkspaceContext.indexArchive`.
 
 **Acceptance.** Both differential workflows green for 10 consecutive nightly runs, including `tackle-testapp-*` and `acmeair-webapp`, with builtin rules compared.
 
