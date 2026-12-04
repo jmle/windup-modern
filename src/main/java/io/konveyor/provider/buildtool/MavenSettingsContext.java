@@ -305,10 +305,13 @@ public class MavenSettingsContext {
     /**
      * Decrypts {@code {encrypted}} passwords using the Maven master password from
      * {@code -Dsettings.security}, else {@code ~/.m2/settings-security.xml}.
-     * A decryption failure fails initialization: sending ciphertext as a password would surface later
-     * as an unexplainable 401.
+     *
+     * <p>Matches Maven: a missing or wrong master password is a warning, not a failure. Maven's
+     * {@code DefaultSettingsDecrypter} reports the problem and hands back the server without a usable
+     * password; the build then fails on authentication. We log the same warning, and additionally drop
+     * any password that is still decorated so ciphertext is never sent as a credential.
      */
-    private static Settings decrypt(Settings settings) throws IOException {
+    private static Settings decrypt(Settings settings) {
         String configured = System.getProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION);
         Path securityFile = configured != null && !configured.trim().isEmpty()
                 ? Path.of(configured.trim())
@@ -322,19 +325,35 @@ public class MavenSettingsContext {
         SettingsDecryptionResult result = new DefaultSettingsDecrypter(dispatcher)
                 .decrypt(new DefaultSettingsDecryptionRequest(settings));
 
-        List<String> errors = new ArrayList<>();
         for (SettingsProblem problem : result.getProblems()) {
-            if (isError(problem)) {
-                errors.add(problem.getMessage());
+            if (isWarningOrAbove(problem)) {
+                LOG.warn("Maven settings decryption: {}", problem.getMessage());
             }
         }
-        if (!errors.isEmpty()) {
-            throw new IOException("Failed to decrypt Maven settings: " + String.join("; ", errors));
-        }
+
         // Servers/proxies carry the decrypted credentials; mirrors are unaffected.
-        settings.setServers(result.getServers());
-        settings.setProxies(result.getProxies());
+        List<Server> servers = new ArrayList<>(result.getServers());
+        for (Server server : servers) {
+            if (isDecorated(server.getPassword())) {
+                LOG.warn("Server {} password is still encrypted (no usable settings-security.xml); "
+                        + "credentials will not be sent", server.getId());
+                server.setPassword(null);
+            }
+        }
+        List<Proxy> proxies = new ArrayList<>(result.getProxies());
+        for (Proxy proxy : proxies) {
+            if (isDecorated(proxy.getPassword())) {
+                LOG.warn("Proxy {} password is still encrypted; credentials will not be sent", proxy.getId());
+                proxy.setPassword(null);
+            }
+        }
+        settings.setServers(servers);
+        settings.setProxies(proxies);
         return settings;
+    }
+
+    private static boolean isDecorated(String value) {
+        return value != null && value.startsWith("{") && value.endsWith("}");
     }
 
     private static boolean isError(SettingsProblem problem) {

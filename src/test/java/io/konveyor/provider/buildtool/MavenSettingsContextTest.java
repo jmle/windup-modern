@@ -156,7 +156,10 @@ class MavenSettingsContextTest {
     }
 
     @Test
-    void testEncryptedPasswordWithoutMasterPasswordFailsClearly() throws Exception {
+    void testEncryptedPasswordWithoutMasterPasswordWarnsAndDropsCredential() throws Exception {
+        // Maven reports a decryption problem and proceeds; the auth then fails. We must not send the
+        // ciphertext as a password, and must not fail Init (GitHub runners ship such an ambient
+        // ~/.m2/settings.xml with an encrypted `github` server and no settings-security.xml).
         Path settingsFile = writeSettings("""
                 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
                   <servers>
@@ -171,9 +174,14 @@ class MavenSettingsContextTest {
         System.setProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION,
                 tempDir.resolve("no-such-settings-security.xml").toString());
 
-        assertThatThrownBy(() -> MavenSettingsContext.initialize(settingsFile.toString(), null, false, null))
-                .isInstanceOf(IOException.class)
-                .hasMessageContaining("Failed to decrypt Maven settings");
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null);
+
+        assertThat(ctx.getSettings().getServers()).hasSize(1);
+        assertThat(ctx.getSettings().getServers().get(0).getPassword()).isNull();
+        List<RemoteRepository> repos = ctx.getEffectiveRepositories(List.of(
+                new RemoteRepository.Builder("secure", "default", "https://repo.secure/maven2").build()));
+        assertThat(repos.get(0).getAuthentication()).isNotNull();
     }
 
     // ---------------------------------------------------------------- decryption
