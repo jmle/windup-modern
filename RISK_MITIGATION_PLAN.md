@@ -146,7 +146,9 @@ synchronous indexing is not the expected failure mode. Heap bound: with `-Xmx384
 run still indexes 230205 symbols and completes (94 s wall), so source-only peak live heap fits 384 MB;
 full mode with dependency decompilation is a separate, unmeasured case.
 
-**Acceptance.** Recorded Init times for the three apps. If async was implemented: unit test proving `evaluate` called during indexing returns complete results, plus a koncur `openmrs` run through the hub that completes without hitting the init timeout.
+**Acceptance.** Recorded Init times for the three apps (done above). Async indexing is not implemented
+because every measured app is far inside the budget; if that changes, follow step 2 and gate it with the
+unit test plus the koncur openmrs hub run described there.
 
 ---
 
