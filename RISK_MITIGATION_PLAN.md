@@ -138,8 +138,9 @@ it lands. The 10-consecutive-nightly requirement is not something a single dispa
 **Measured 2026-12-04.** `openmrs-core@koncur-ci-2026` (1257 Java files): source-only, container mode,
 `Init` → `Workspace 1 indexed: 230205 symbols` = **2.5 s** (15:53:05.028 → 15:53:07.526), whole
 kantra analysis 90 s wall. `coolstore@ci-2024` (30 Java files): **1.5 s** (16:00:19.917 → 16:00:21.445,
-1615 symbols). That is ≤0.5 % of the 8-minute init budget, so synchronous indexing is not the expected
-failure mode; daytrader not yet measured, peak heap still unknown.
+1615 symbols). `sample.daytrader7@ci-oct2025` (108 Java files): **0.65 s** (16:08:33.766 →
+16:08:34.416, 13390 symbols), whole analysis 15 s. All three are ≤0.5 % of the 8-minute init budget, so
+synchronous indexing is not the expected failure mode; peak heap still unknown.
 
 **Acceptance.** Recorded Init times for the three apps. If async was implemented: unit test proving `evaluate` called during indexing returns complete results, plus a koncur `openmrs` run through the hub that completes without hitting the init timeout.
 
