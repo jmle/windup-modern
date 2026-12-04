@@ -81,9 +81,11 @@ jobs:
         with:
           go-version: '1.25'
 
-      - name: Clone and build koncur (main)
+      - name: Clone and build koncur (feature branch)
+        # extensions on the hub target is the real selection path; main does not carry it yet.
         run: |
-          git clone --depth 1 https://github.com/konveyor/koncur.git /tmp/koncur
+          git clone --depth 1 --branch feature-java-provider-selection \
+            https://github.com/jmle/koncur.git /tmp/koncur
           cd /tmp/koncur
           go build -o $HOME/.local/bin/koncur ./cmd/koncur/main.go
           mkdir -p $HOME/.local/bin
@@ -112,9 +114,15 @@ jobs:
           kind load image-archive /tmp/java-provider.tar --name koncur-test
           rm /tmp/java-provider.tar
 
-      - name: Enable native Java provider on Tackle CR
+      - name: Install the native Java provider Extension
+        # The branch's operator cannot be published as an OLM index, so the differential installs the
+        # released operator (make hub-install) and applies the Extension CR directly. The CR mirrors
+        # operator/roles/tackle/templates/customresource-extension-java-native.yml.j2 with the local
+        # provider image. Task-level `extensions: [javanative]` (koncur) bypasses the selector.
         run: |
-          kubectl patch tackle tackle -n konveyor-tackle --type merge -p '{"spec":{"feature_java_native_provider":true,"provider_java_native_image_fqin":"localhost/java-provider:test"}}' || true
+          kubectl apply -f .github/ci/javanative-extension.yaml
+          kubectl get extension javanative -n konveyor-tackle -o jsonpath='{.spec.container.image}{"\n"}'
+          kubectl get extension javanative -n konveyor-tackle -o jsonpath='{.spec.metadata.provider.name}{"\n"}' | grep -qx java
 
       - name: Start port-forward
         run: |

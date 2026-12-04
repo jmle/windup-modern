@@ -27,6 +27,10 @@ jobs:
       # baseline.ruleset_ref / kantra_image. Pinning the digest makes the kantra binary AND the ruleset
       # version reproducible instead of tracking mutable :latest.
       KANTRA_IMAGE: quay.io/konveyor/kantra:v0.11.1
+      # The kantra binary is built from the feature branch (for --java-provider), but its container mode
+      # extracts the bundled rulesets from this image, so pin it to the same version as KANTRA_IMAGE
+      # instead of tracking the branch build's default tag.
+      RUNNER_IMG: quay.io/konveyor/kantra:v0.11.1
     steps:
       - name: Checkout (this repo — triage script + ledger)
         uses: actions/checkout@v4
@@ -42,6 +46,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+
       - name: Install triage deps
         run: pip install pyyaml
 
@@ -56,12 +65,15 @@ jobs:
           mkdir -p $HOME/.local/bin
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Install kantra
+      - name: Build kantra from the feature branch
+        # Tests the real selection path (--java-provider=native, provider image, containerless PSC) rather
+        # than swapping JAVA_PROVIDER_IMG on a released binary.
         run: |
-          podman cp $(podman create --name kantra-extract "$KANTRA_IMAGE"):/usr/local/bin/kantra . && \
-            podman rm kantra-extract
-          install -m 755 kantra $HOME/.local/bin/kantra
-          rm kantra
+          git clone --depth 1 --branch feature-java-native-provider \
+            https://github.com/jmle/kantra.git /tmp/kantra-src
+          cd /tmp/kantra-src
+          go build -o $HOME/.local/bin/kantra main.go
+          $HOME/.local/bin/kantra version
 
       - name: Extract rulesets (for java-provider scoping)
         # Best-effort: pull the bundled rulesets from the same kantra image so the triage can scope to
@@ -94,14 +106,12 @@ jobs:
           network_cmd_options = ["allow_host_loopback=true"]
           EOF
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.25'
-
-      - name: Clone and build koncur (main)
+      - name: Clone and build koncur (feature branch)
+        # The branch carries javaProvider for the kantra target and extensions for the hub target, i.e.
+        # the real selection paths instead of image-swap overrides.
         run: |
-          git clone --depth 1 https://github.com/konveyor/koncur.git /tmp/koncur
+          git clone --depth 1 --branch feature-java-provider-selection \
+            https://github.com/jmle/koncur.git /tmp/koncur
           cd /tmp/koncur
           go build -o $HOME/.local/bin/koncur ./cmd/koncur/main.go
 

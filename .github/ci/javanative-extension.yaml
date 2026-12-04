@@ -1,0 +1,66 @@
+# Native Java provider Extension for the hub differential.
+#
+# Mirrors operator/roles/tackle/templates/customresource-extension-java-native.yml.j2 (branch
+# feature-java-native-provider) with the provider name pinned to "java" (rules bind by that name) and a
+# selector that never matches, so the extension is only injected when a task asks for it explicitly.
+#
+# Used because the branch's operator cannot be published as an OLM index; the rest of the operator
+# (flag -> CR creation, UI env) is exercised separately.
+kind: Extension
+apiVersion: tackle.konveyor.io/v1alpha1
+metadata:
+  name: javanative
+  namespace: konveyor-tackle
+  labels:
+    app.kubernetes.io/name: tackle-javanative-extension
+    app.kubernetes.io/component: extension
+    app.kubernetes.io/part-of: tackle
+spec:
+  addon: ^analyzer$
+  selector: tag:konveyor.io/provider=javanative
+  container:
+    name: javanative
+    image: localhost/java-provider:test
+    imagePullPolicy: IfNotPresent
+    args:
+    - --port
+    - $(PORT)
+    env:
+    - name: PORT
+      value: ${seq:8000}
+    - name: MAVEN_OPTS
+      value: -Dmaven.repo.local=/cache/m2
+    resources:
+      limits:
+        cpu: "1"
+        memory: 2.5Gi
+      requests:
+        cpu: "1"
+        memory: 1.5Gi
+  metadata:
+    resources:
+    - selector: identity:kind=maven
+      fields:
+      - name: settings
+        path: /shared/creds/maven/settings.xml
+        key: maven.settings.path
+      - name: caCert
+        path: /shared/creds/maven/ca.pem
+        key: maven.ca.path
+    - selector: setting:key=mvn.insecure.enabled
+      fields:
+      - name: value
+        key: maven.insecure
+    provider:
+      name: java
+      address: localhost:$(PORT)
+      initConfig:
+      - location: $(builtin.location)
+        providerSpecificConfig:
+          mavenIndexPath: /usr/local/etc/maven-index.txt
+          depOpenSourceLabelsFile: /usr/local/etc/maven.default.index
+          disableMavenSearch: false
+          mavenCaFile: $(maven.ca.path)
+          mavenInsecure: $(maven.insecure)
+          mavenSettingsFile: $(maven.settings.path)
+          mavenCacheDir: /cache/m2
