@@ -125,9 +125,16 @@ through the hub in run 47375005864.
 - Hub run 47375005864 (commit b71d758): 14 tests, 0 UNEXPLAINED / 0 PENDING / 0 KNOWN_BUG; EXPLAINED
   daytrader 13, seam-booking 278, petclinic 6 (benign/excluded), tackle-testapp-binary 1,
   -package-filter 1, -with-deps 2.
-- Still open by definition: **10 consecutive nightly runs**, and enabling the schedules on
-  `konveyor-ecosystem/java-analyzer-provider` (admin access confirmed; needs a PR/merge of this branch
-  there, since the workflows only run on schedule or dispatch).
+- Ecosystem repo `konveyor-ecosystem/java-analyzer-provider` synced to `a841aea` (2026-12-04). On that
+  push: **Unit Tests green**, **Gradle Tests green** (both Gradle 7.6.4 and 9.0.0), differentials
+  dispatched (CLI 47386094501, hub 47386100718). The push also exposed that Maven's decryption
+  semantics matter on hosted runners: their ambient `~/.m2/settings.xml` carries an encrypted `github`
+  server with no `settings-security.xml`; failing Init broke all 14 Init tests until the warn-and-drop
+  fix (`a841aea`).
+- **Image build fails at `Push To Quay`**: the reusable release-tools workflow needs
+  `QUAY_PUBLISH_ROBOT`/`QUAY_PUBLISH_TOKEN`, and the ecosystem repo has no repository secrets. Owner
+  action: configure the Quay robot (or org-level secrets) for `quay.io/konveyor/java-native-provider`.
+- Still open by definition: **10 consecutive nightly runs** (schedules are active on the synced main).
 
 **Depends on** W1 for the `tackle-testapp-*` part.
 
