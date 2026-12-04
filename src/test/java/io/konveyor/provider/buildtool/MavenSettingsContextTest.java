@@ -4,28 +4,44 @@ import org.eclipse.aether.repository.RemoteRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.sonatype.plexus.components.sec.dispatcher.DefaultSecDispatcher;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MavenSettingsContextTest {
 
+    /**
+     * Ciphertexts generated with Maven 3.9.9:
+     * {@code mvn --encrypt-master-password master-pw}, then
+     * {@code mvn --encrypt-password server-pw} / {@code proxy-pw} against that master.
+     * Plaintexts: master-pw, server-pw, proxy-pw.
+     */
+    private static final String MASTER_CIPHER = "{G830jbtPAzkH6zMmXjiV4aTbKiH1UluLGupI/mkVcJk=}";
+    private static final String SERVER_CIPHER = "{IudTBjfSiUsHRVivWsTaWZxk3uq06e67ZE7vQMn1qXw=}";
+    private static final String PROXY_CIPHER = "{pdrDlKZAiAwHzitwfJqWbPiV++XsNTP7K5ZR3yphXcc=}";
+
     @TempDir
     Path tempDir;
 
     @AfterEach
     void tearDown() {
+        MavenSettingsContext.reset();
         System.clearProperty("maven.repo.local");
         System.clearProperty("maven.offline");
         System.clearProperty("javax.net.ssl.trustStore");
         System.clearProperty("javax.net.ssl.trustStorePassword");
+        System.clearProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION);
     }
+
+    // ---------------------------------------------------------------- defaults
 
     @Test
     void testDefaultContextReturnsCentral() {
@@ -40,8 +56,7 @@ class MavenSettingsContextTest {
 
     @Test
     void testSettingsWithMirrorReplacesCentral() throws Exception {
-        Path settingsFile = tempDir.resolve("settings.xml");
-        Files.writeString(settingsFile, """
+        Path settingsFile = writeSettings("""
                 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
                   <mirrors>
                     <mirror>
@@ -65,8 +80,7 @@ class MavenSettingsContextTest {
 
     @Test
     void testSettingsWithServerCredentialsAndActiveProfile() throws Exception {
-        Path settingsFile = tempDir.resolve("settings.xml");
-        Files.writeString(settingsFile, """
+        Path settingsFile = writeSettings("""
                 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
                   <servers>
                     <server>
@@ -96,7 +110,8 @@ class MavenSettingsContextTest {
                 settingsFile.toString(), null, false, null);
 
         List<RemoteRepository> repos = ctx.getEffectiveRepositories(List.of());
-        assertThat(repos).hasSize(2); // Central + corp-repo
+        assertThat(repos).extracting(RemoteRepository::getId)
+                .containsExactlyInAnyOrder("central", "corp-repo");
         RemoteRepository corpRepo = repos.stream()
                 .filter(r -> r.getId().equals("corp-repo"))
                 .findFirst()
@@ -108,19 +123,20 @@ class MavenSettingsContextTest {
     @Test
     void testSettingsConfiguresLocalRepoAndOffline() throws Exception {
         Path customM2 = tempDir.resolve("custom-m2");
-        Path settingsFile = tempDir.resolve("settings.xml");
-        Files.writeString(settingsFile, """
+        Path settingsFile = writeSettings("""
                 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
                   <localRepository>%s</localRepository>
                   <offline>true</offline>
                 </settings>
-                """.formatted(customM2.toString()));
+                """.formatted(customM2));
 
         MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
 
         assertThat(System.getProperty("maven.repo.local")).isEqualTo(customM2.toString());
         assertThat(System.getProperty("maven.offline")).isEqualTo("true");
     }
+
+    // ---------------------------------------------------------------- failures
 
     @Test
     void testMissingSettingsFileFailsWithClearMessage() {
@@ -140,41 +156,294 @@ class MavenSettingsContextTest {
     }
 
     @Test
+    void testEncryptedPasswordWithoutMasterPasswordFailsClearly() throws Exception {
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <servers>
+                    <server>
+                      <id>secure</id>
+                      <username>u</username>
+                      <password>%s</password>
+                    </server>
+                  </servers>
+                </settings>
+                """.formatted(SERVER_CIPHER));
+        System.setProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION,
+                tempDir.resolve("no-such-settings-security.xml").toString());
+
+        assertThatThrownBy(() -> MavenSettingsContext.initialize(settingsFile.toString(), null, false, null))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("Failed to decrypt Maven settings");
+    }
+
+    // ---------------------------------------------------------------- decryption
+
+    @Test
+    void testEncryptedServerPasswordIsDecrypted() throws Exception {
+        useMasterPassword(MASTER_CIPHER);
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <servers>
+                    <server>
+                      <id>secure</id>
+                      <username>u</username>
+                      <password>%s</password>
+                    </server>
+                  </servers>
+                </settings>
+                """.formatted(SERVER_CIPHER));
+
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
+
+        assertThat(ctx.getSettings().getServers()).hasSize(1);
+        assertThat(ctx.getSettings().getServers().get(0).getPassword()).isEqualTo("server-pw");
+    }
+
+    @Test
+    void testEncryptedProxyPasswordIsDecrypted() throws Exception {
+        useMasterPassword(MASTER_CIPHER);
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <proxies>
+                    <proxy>
+                      <id>corp-proxy</id>
+                      <active>true</active>
+                      <protocol>https</protocol>
+                      <host>proxy.corp.internal</host>
+                      <port>3128</port>
+                      <username>pu</username>
+                      <password>%s</password>
+                    </proxy>
+                  </proxies>
+                </settings>
+                """.formatted(PROXY_CIPHER));
+
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
+
+        assertThat(ctx.getSettings().getProxies()).hasSize(1);
+        assertThat(ctx.getSettings().getProxies().get(0).getPassword()).isEqualTo("proxy-pw");
+        List<RemoteRepository> repos = ctx.getEffectiveRepositories(List.of(
+                new RemoteRepository.Builder("central", "default", "https://repo.maven.apache.org/maven2/").build()));
+        assertThat(repos.get(0).getProxy()).isNotNull();
+        assertThat(repos.get(0).getProxy().getHost()).isEqualTo("proxy.corp.internal");
+    }
+
+    // ---------------------------------------------------------------- activation
+
+    @Test
+    void testPropertyActivatedProfileContributesRepositories() throws Exception {
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <profiles>
+                    <profile>
+                      <id>corp</id>
+                      <activation>
+                        <property>
+                          <name>corp.enabled</name>
+                          <value>true</value>
+                        </property>
+                      </activation>
+                      <repositories>
+                        <repository>
+                          <id>corp-repo</id>
+                          <url>https://repo.corp.internal/maven2</url>
+                        </repository>
+                      </repositories>
+                    </profile>
+                  </profiles>
+                </settings>
+                """);
+
+        Properties on = new Properties();
+        on.setProperty("corp.enabled", "true");
+        MavenSettingsContext enabled = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null, Map.of(), on);
+        assertThat(enabled.getEffectiveRepositories(List.of()))
+                .extracting(RemoteRepository::getId)
+                .contains("corp-repo");
+
+        Properties off = new Properties();
+        off.setProperty("corp.enabled", "false");
+        MavenSettingsContext disabled = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null, Map.of(), off);
+        assertThat(disabled.getEffectiveRepositories(List.of()))
+                .extracting(RemoteRepository::getId)
+                .doesNotContain("corp-repo");
+    }
+
+    @Test
+    void testEnvActivatedProfileContributesRepositories() throws Exception {
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <profiles>
+                    <profile>
+                      <id>ci</id>
+                      <activation>
+                        <property>
+                          <name>env.CI</name>
+                          <value>true</value>
+                        </property>
+                      </activation>
+                      <repositories>
+                        <repository>
+                          <id>ci-repo</id>
+                          <url>https://repo.ci.internal/maven2</url>
+                        </repository>
+                      </repositories>
+                    </profile>
+                  </profiles>
+                </settings>
+                """);
+
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null, Map.of("CI", "true"), new Properties());
+
+        assertThat(ctx.getEffectiveRepositories(List.of()))
+                .extracting(RemoteRepository::getId)
+                .contains("ci-repo");
+    }
+
+    @Test
+    void testActiveByDefaultIsSuppressedWhenAnotherProfileActivates() throws Exception {
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <profiles>
+                    <profile>
+                      <id>default-repo</id>
+                      <activation><activeByDefault>true</activeByDefault></activation>
+                      <repositories>
+                        <repository>
+                          <id>default-only</id>
+                          <url>https://repo.default.internal/maven2</url>
+                        </repository>
+                      </repositories>
+                    </profile>
+                    <profile>
+                      <id>corp</id>
+                      <activation>
+                        <property><name>corp.enabled</name><value>true</value></property>
+                      </activation>
+                      <repositories>
+                        <repository>
+                          <id>corp-repo</id>
+                          <url>https://repo.corp.internal/maven2</url>
+                        </repository>
+                      </repositories>
+                    </profile>
+                  </profiles>
+                </settings>
+                """);
+
+        Properties on = new Properties();
+        on.setProperty("corp.enabled", "true");
+        MavenSettingsContext active = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null, Map.of(), on);
+        assertThat(active.getEffectiveRepositories(List.of()))
+                .extracting(RemoteRepository::getId)
+                .contains("corp-repo")
+                .doesNotContain("default-only");
+
+        MavenSettingsContext fallback = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null, Map.of(), new Properties());
+        assertThat(fallback.getEffectiveRepositories(List.of()))
+                .extracting(RemoteRepository::getId)
+                .contains("default-only")
+                .doesNotContain("corp-repo");
+    }
+
+    // ---------------------------------------------------------------- mirrorOf
+
+    @Test
+    void testMirrorOfStarMirrorsEveryRepository() throws Exception {
+        Path settingsFile = writeSettings(mirrorSettings("*", "https://mirror.internal/all"));
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
+
+        assertThat(ctx.getEffectiveRepositories(List.of(central(), internalRepo())))
+                .extracting(RemoteRepository::getId)
+                .containsOnly("mirror");
+    }
+
+    @Test
+    void testMirrorOfExternalStarSkipsLocalhostRepositories() throws Exception {
+        Path settingsFile = writeSettings(mirrorSettings("external:*", "https://mirror.internal/all"));
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
+
+        List<RemoteRepository> repos = ctx.getEffectiveRepositories(List.of(
+                central(),
+                new RemoteRepository.Builder("local", "default", "http://localhost:8080/repo").build()));
+
+        assertThat(repos.stream().filter(r -> r.getId().equals("mirror")).count()).isEqualTo(1);
+        assertThat(repos.stream().filter(r -> r.getId().equals("local")).count()).isEqualTo(1);
+    }
+
+    @Test
+    void testMirrorOfWithExclusionLeavesThatRepositoryAlone() throws Exception {
+        Path settingsFile = writeSettings(mirrorSettings("*,!internal", "https://mirror.internal/all"));
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
+
+        List<RemoteRepository> repos = ctx.getEffectiveRepositories(List.of(central(), internalRepo()));
+
+        assertThat(repos.stream().filter(r -> r.getId().equals("internal")).count()).isEqualTo(1);
+        assertThat(repos.stream().filter(r -> r.getId().equals("mirror")).count()).isEqualTo(1);
+    }
+
+    // ---------------------------------------------------------------- interpolation
+
+    @Test
+    void testEnvInterpolationInServerPassword() throws Exception {
+        Path settingsFile = writeSettings("""
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <servers>
+                    <server>
+                      <id>secure</id>
+                      <username>u</username>
+                      <password>${env.MVN_TEST_PW}</password>
+                    </server>
+                  </servers>
+                </settings>
+                """);
+
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(
+                settingsFile.toString(), null, false, null,
+                Map.of("MVN_TEST_PW", "from-env"), new Properties());
+
+        assertThat(ctx.getSettings().getServers().get(0).getPassword()).isEqualTo("from-env");
+    }
+
+    // ---------------------------------------------------------------- TLS
+
+    @Test
     void testCaCertTrustStoreGeneration() throws Exception {
-        // A minimal valid self-signed X.509 certificate in PEM format for testing
-        String testCert = """
-                -----BEGIN CERTIFICATE-----
-                MIICxzCCAa+gAwIBAgIITzVfnN9DWyIwDQYJKoZIhvcNAQELBQAwEjEQMA4GA1UE
-                AxMHVGVzdCBDQTAeFw0yNjEyMDMxMTUwNTZaFw0yNzEyMDMxMTUwNTZaMBIxEDAO
-                BgNVBAMTB1Rlc3QgQ0EwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCq
-                cq/qyQlwdj53dn098bLCdxdM9WaY5Tl3zETZcCaXc5EEiKtbk+m0J61x4hwerhlH
-                wS44RQbYCJKUwYfzMuYE19kMmp764qK7CeWpLusdtXEE0RqccZPxCr3+dIS2JyVx
-                60n4XZMUwMCbJNEXvJpTto6WRenWzDRDHgB1wYhuYIEOrhWu+/+SSe3jNkQ9OgCh
-                /DGHtRxas+mr4H+125nEnKJorJyF0PjlrIXkzLB4ynBMUYVGMTn52xe+VJfQCq1P
-                poKsDu3OxYeTJPKzML++2xkMBoGgkJPOh66XZan5ckb6aAp7G4lbGuWesIKligQY
-                /QqXpvT0RBY0j9G9PTwDAgMBAAGjITAfMB0GA1UdDgQWBBQ/aE/9mpyY4gqHlFv8
-                I0qJ4OeeajANBgkqhkiG9w0BAQsFAAOCAQEAGZlTUS4ucd60b7Zf5+xFvU8S7b5n
-                lA01MKUCqmDjAoyjRoiHvfEUoGs00s+Cu2EwMz8e7sQE2hZKSbmdYb5G2hpf63ZS
-                C+Jw1YLcGEL0A/61jv+/sqpop3huyiIndtVvyXwTJL7Cpg8SLEalrtiEOf4MHQGf
-                TppI4+H3ydIBDJX4W2sqzr2YtiQp0JHHFb1eIfCRHaRjekBegk0MiW7Mj7V5nr4h
-                MbLe26H7GfFRqMo9nVbUMvtQbElHCgCp2oE5yTB1WkqBB6M4PB8DAhQFFixvoIjF
-                igPn2JPG5OtnG/DKY5coTPP/ZSQPdEIh9UDLyw/j0mBcvLkE72HQtW6lBA==
-                -----END CERTIFICATE-----
-                """;
-
         Path caFile = tempDir.resolve("ca.pem");
-        Files.writeString(caFile, testCert);
+        Files.writeString(caFile, TEST_CERT);
+        Path settingsFile = writeSettings("<settings/>");
 
-        MavenSettingsContext ctx = MavenSettingsContext.initialize(null, caFile.toString(), false, null);
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(
+                settingsFile.toString(), caFile.toString(), false, null);
 
         assertThat(ctx.getTrustStorePath()).isNotNull();
         assertThat(Files.exists(ctx.getTrustStorePath())).isTrue();
-        assertThat(System.getProperty("javax.net.ssl.trustStore")).isEqualTo(ctx.getTrustStorePath().toAbsolutePath().toString());
+        assertThat(System.getProperty("javax.net.ssl.trustStore"))
+                .isEqualTo(ctx.getTrustStorePath().toAbsolutePath().toString());
 
         Map<String, String> gradleEnv = ctx.getGradleEnvironment();
         assertThat(gradleEnv).containsKey("JAVA_TOOL_OPTIONS");
         assertThat(gradleEnv.get("JAVA_TOOL_OPTIONS")).contains("-Djavax.net.ssl.trustStore=");
         assertThat(gradleEnv.get("GRADLE_OPTS")).contains("-Djavax.net.ssl.trustStore=");
+    }
+
+    @Test
+    void testEmptyCaCertFileIsTreatedAsNotConfigured() throws Exception {
+        // The addon always writes the creds path, leaving a zero-byte file when the identity has no
+        // CA certificate. The Go provider skips it (size check); parity requires the same.
+        Path empty = tempDir.resolve("empty-ca.pem");
+        Files.createFile(empty);
+
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(
+                writeSettings("<settings/>").toString(), empty.toString(), false, null);
+
+        assertThat(ctx.getTrustStorePath()).isNull();
+        assertThat(System.getProperty("javax.net.ssl.trustStore")).isNull();
     }
 
     @Test
@@ -187,11 +456,71 @@ class MavenSettingsContextTest {
 
     @Test
     void testInsecureTlsGradleEnv() throws Exception {
-        MavenSettingsContext ctx = MavenSettingsContext.initialize(null, null, true, null);
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(
+                writeSettings("<settings/>").toString(), null, true, null);
         assertThat(ctx.isInsecure()).isTrue();
 
         Map<String, String> gradleEnv = ctx.getGradleEnvironment();
         assertThat(gradleEnv).containsKey("GRADLE_OPTS");
         assertThat(gradleEnv.get("GRADLE_OPTS")).contains("-Dorg.gradle.internal.http.ssl.insecure=true");
     }
+
+    // ---------------------------------------------------------------- helpers
+
+    private Path writeSettings(String xml) throws IOException {
+        Path file = tempDir.resolve("settings-" + System.nanoTime() + ".xml");
+        Files.writeString(file, xml);
+        return file;
+    }
+
+    private void useMasterPassword(String masterCipher) throws IOException {
+        Path security = tempDir.resolve("settings-security-" + System.nanoTime() + ".xml");
+        Files.writeString(security,
+                "<settingsSecurity><master>" + masterCipher + "</master></settingsSecurity>");
+        System.setProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION, security.toString());
+    }
+
+    private static String mirrorSettings(String mirrorOf, String url) {
+        return """
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <mirrors>
+                    <mirror>
+                      <id>mirror</id>
+                      <url>%s</url>
+                      <mirrorOf>%s</mirrorOf>
+                    </mirror>
+                  </mirrors>
+                </settings>
+                """.formatted(url, mirrorOf);
+    }
+
+    private static RemoteRepository central() {
+        return new RemoteRepository.Builder(
+                "central", "default", "https://repo.maven.apache.org/maven2/").build();
+    }
+
+    private static RemoteRepository internalRepo() {
+        return new RemoteRepository.Builder(
+                "internal", "default", "https://repo.internal/maven2").build();
+    }
+
+    private static final String TEST_CERT = """
+            -----BEGIN CERTIFICATE-----
+            MIICxzCCAa+gAwIBAgIITzVfnN9DWyIwDQYJKoZIhvcNAQELBQAwEjEQMA4GA1UE
+            AxMHVGVzdCBDQTAeFw0yNjEyMDMxMTUwNTZaFw0yNzEyMDMxMTUwNTZaMBIxEDAO
+            BgNVBAMTB1Rlc3QgQ0EwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCq
+            cq/qyQlwdj53dn098bLCdxdM9WaY5Tl3zETZcCaXc5EEiKtbk+m0J61x4hwerhlH
+            wS44RQbYCJKUwYfzMuYE19kMmp764qK7CeWpLusdtXEE0RqccZPxCr3+dIS2JyVx
+            60n4XZMUwMCbJNEXvJpTto6WRenWzDRDHgB1wYhuYIEOrhWu+/+SSe3jNkQ9OgCh
+            /DGHtRxas+mr4H+125nEnKJorJyF0PjlrIXkzLB4ynBMUYVGMTn52xe+VJfQCq1P
+            poKsDu3OxYeTJPKzML++2xkMBoGgkJPOh66XZan5ckb6aAp7G4lbGuWesIKligQY
+            /QqXpvT0RBY0j9G9PTwDAgMBAAGjITAfMB0GA1UdDgQWBBQ/aE/9mpyY4gqHlFv8
+            I0qJ4OeeajANBgkqhkiG9w0BAQsFAAOCAQEAGZlTUS4ucd60b7Zf5+xFvU8S7b5n
+            lA01MKUCqmDjAoyjRoiHvfEUoGs00s+Cu2EwMz8e7sQE2hZKSbmdYb5G2hpf63ZS
+            C+Jw1YLcGEL0A/61jv+/sqpop3huyiIndtVvyXwTJL7Cpg8SLEalrtiEOf4MHQGf
+            TppI4+H3ydIBDJX4W2sqzr2YtiQp0JHHFb1eIfCRHaRjekBegk0MiW7Mj7V5nr4h
+            MbLe26H7GfFRqMo9nVbUMvtQbElHCgCp2oE5yTB1WkqBB6M4PB8DAhQFFixvoIjF
+            igPn2JPG5OtnG/DKY5coTPP/ZSQPdEIh9UDLyw/j0mBcvLkE72HQtW6lBA==
+            -----END CERTIFICATE-----
+            """;
 }

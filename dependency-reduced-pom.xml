@@ -140,6 +140,7 @@
     <surefire-plugin.version>3.3.1</surefire-plugin.version>
     <version.snakeyaml>2.2</version.snakeyaml>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <version.plexus-sec-dispatcher>2.0</version.plexus-sec-dispatcher>
     <version.grpc>1.68.0</version.grpc>
     <version.eclipse.jdt>3.38.0</version.eclipse.jdt>
     <version.vineflower>1.10.1</version.vineflower>
@@ -148,5 +149,6 @@
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <version.slf4j>2.0.13</version.slf4j>
     <version.protobuf>3.25.5</version.protobuf>
+    <version.plexus-cipher>2.0</version.plexus-cipher>
   </properties>
 </project>

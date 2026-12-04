@@ -1,13 +1,27 @@
 package io.konveyor.provider.buildtool;
 
+import org.apache.maven.model.building.ModelProblemCollector;
+import org.apache.maven.model.building.ModelProblemCollectorRequest;
+import org.apache.maven.model.profile.DefaultProfileActivationContext;
+import org.apache.maven.model.profile.activation.JdkVersionProfileActivator;
+import org.apache.maven.model.profile.activation.PropertyProfileActivator;
 import org.apache.maven.settings.Mirror;
 import org.apache.maven.settings.Profile;
 import org.apache.maven.settings.Proxy;
 import org.apache.maven.settings.Repository;
 import org.apache.maven.settings.Server;
 import org.apache.maven.settings.Settings;
-import org.apache.maven.settings.io.xpp3.SettingsXpp3Reader;
-import org.codehaus.plexus.util.xml.pull.XmlPullParserException;
+import org.apache.maven.settings.building.DefaultSettingsBuilder;
+import org.apache.maven.settings.building.DefaultSettingsBuildingRequest;
+import org.apache.maven.settings.building.SettingsBuildingException;
+import org.apache.maven.settings.building.SettingsBuildingResult;
+import org.apache.maven.settings.building.SettingsProblem;
+import org.apache.maven.settings.crypto.DefaultSettingsDecryptionRequest;
+import org.apache.maven.settings.crypto.DefaultSettingsDecrypter;
+import org.apache.maven.settings.crypto.SettingsDecryptionResult;
+import org.apache.maven.settings.io.DefaultSettingsReader;
+import org.apache.maven.settings.io.DefaultSettingsWriter;
+import org.apache.maven.settings.validation.DefaultSettingsValidator;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.eclipse.aether.repository.Authentication;
 import org.eclipse.aether.repository.RemoteRepository;
@@ -17,6 +31,8 @@ import org.eclipse.aether.util.repository.DefaultMirrorSelector;
 import org.eclipse.aether.util.repository.DefaultProxySelector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.sonatype.plexus.components.cipher.DefaultPlexusCipher;
+import org.sonatype.plexus.components.sec.dispatcher.DefaultSecDispatcher;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -25,7 +41,6 @@ import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -37,14 +52,21 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Manages Maven settings.xml, custom CA certificate truststores, and insecure TLS configuration
  * for in-process Aether dependency resolution and spawned build tools (Gradle).
+ *
+ * <p>Settings are read with Maven's own {@link DefaultSettingsBuilder} (so global/user merging and
+ * {@code ${...}} interpolation behave like the {@code mvn} CLI), decrypted with
+ * {@link DefaultSettingsDecrypter} (so {@code {encrypted}} passwords plus {@code settings-security.xml}
+ * work), and profile activation uses Maven's {@link PropertyProfileActivator} and
+ * {@link JdkVersionProfileActivator} in addition to {@code <activeProfiles>}.
  */
 public class MavenSettingsContext {
 
@@ -52,6 +74,8 @@ public class MavenSettingsContext {
 
     private static final RemoteRepository MAVEN_CENTRAL = new RemoteRepository.Builder(
             "central", "default", "https://repo.maven.apache.org/maven2/").build();
+
+    private static final String DEFAULT_SETTINGS_SECURITY = "settings-security.xml";
 
     private static volatile MavenSettingsContext INSTANCE = new MavenSettingsContext();
 
@@ -94,23 +118,54 @@ public class MavenSettingsContext {
     }
 
     /**
+     * Test seam: drops any settings loaded by a previous test in the same JVM. Removed when the
+     * context becomes per-workspace instead of process-global.
+     */
+    static synchronized void reset() {
+        INSTANCE = new MavenSettingsContext();
+    }
+
+    /**
      * Initializes the context from provider-specific configuration.
-     * Throws an {@link IOException} if a configured settings file or CA certificate is missing/malformed.
+     * Throws an {@link IOException} if a configured settings file or CA certificate is missing/malformed,
+     * or if an encrypted credential cannot be decrypted.
      */
     public static synchronized MavenSettingsContext initialize(String settingsFilePath,
                                                                String caCertFilePath,
                                                                boolean insecure,
                                                                String cacheDir) throws IOException {
+        return initialize(settingsFilePath, caCertFilePath, insecure, cacheDir,
+                System.getenv(), System.getProperties());
+    }
+
+    /**
+     * Test seam: same as {@link #initialize(String, String, boolean, String)} but with explicit
+     * environment and system properties, so env/property interpolation and profile activation are
+     * deterministic under test.
+     */
+    static synchronized MavenSettingsContext initialize(String settingsFilePath,
+                                                        String caCertFilePath,
+                                                        boolean insecure,
+                                                        String cacheDir,
+                                                        Map<String, String> env,
+                                                        Properties systemProperties) throws IOException {
         Path trustStore = null;
         if (caCertFilePath != null && !caCertFilePath.trim().isEmpty()) {
             Path caPath = Path.of(caCertFilePath.trim());
             if (!Files.exists(caPath) || !Files.isRegularFile(caPath)) {
                 throw new IOException("Maven CA certificate file not found: " + caCertFilePath);
             }
-            trustStore = buildTrustStore(caPath);
-            System.setProperty("javax.net.ssl.trustStore", trustStore.toAbsolutePath().toString());
-            System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
-            LOG.info("Configured custom Maven CA truststore at {}", trustStore);
+            // The addon always writes the creds file, even when the identity has no CA certificate,
+            // leaving a zero-byte file. The Go provider treats that as "no custom CA" (size check), so
+            // do the same instead of failing the analysis.
+            if (Files.size(caPath) == 0) {
+                LOG.info("Maven CA certificate file {} is empty; no custom truststore configured", caPath);
+            } else {
+                trustStore = buildTrustStore(caPath);
+                System.setProperty("javax.net.ssl.trustStore", trustStore.toAbsolutePath().toString());
+                System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
+                LOG.info("Configured custom Maven CA truststore at {}", trustStore);
+            }
         }
 
         if (insecure) {
@@ -118,117 +173,31 @@ public class MavenSettingsContext {
             LOG.info("Configured insecure Maven TLS mode");
         }
 
-        Settings settings = null;
+        Settings settings = loadSettings(settingsFilePath, env, systemProperties);
+
         DefaultMirrorSelector mirrorSelector = new DefaultMirrorSelector();
         DefaultAuthenticationSelector authSelector = new DefaultAuthenticationSelector();
         DefaultProxySelector proxySelector = new DefaultProxySelector();
         List<RemoteRepository> profileRepositories = new ArrayList<>();
 
-        if (settingsFilePath != null && !settingsFilePath.trim().isEmpty()) {
-            Path settingsPath = Path.of(settingsFilePath.trim());
-            if (!Files.exists(settingsPath) || !Files.isRegularFile(settingsPath)) {
-                throw new IOException("Maven settings file not found: " + settingsFilePath);
-            }
-            settings = parseSettings(settingsPath);
-            LOG.info("Loaded Maven settings from {}", settingsPath);
+        if (settings != null) {
+            Settings decrypted = decrypt(settings);
 
-            // Configure localRepository if not already overridden by cacheDir
-            if ((cacheDir == null || cacheDir.isEmpty()) && settings.getLocalRepository() != null
-                    && !settings.getLocalRepository().trim().isEmpty()) {
-                System.setProperty("maven.repo.local", settings.getLocalRepository().trim());
-                LOG.info("Using localRepository from settings.xml: {}", settings.getLocalRepository());
+            if ((cacheDir == null || cacheDir.isEmpty()) && decrypted.getLocalRepository() != null
+                    && !decrypted.getLocalRepository().trim().isEmpty()) {
+                System.setProperty("maven.repo.local", decrypted.getLocalRepository().trim());
+                LOG.info("Using localRepository from settings.xml: {}", decrypted.getLocalRepository());
             }
 
-            // Configure offline mode
-            if (settings.isOffline()) {
+            if (decrypted.isOffline()) {
                 System.setProperty("maven.offline", "true");
                 LOG.info("Enabled offline mode from settings.xml");
             }
 
-            // Configure mirrors
-            if (settings.getMirrors() != null) {
-                for (Mirror mirror : settings.getMirrors()) {
-                    if (mirror.getUrl() != null && mirror.getMirrorOf() != null) {
-                        mirrorSelector.add(
-                                mirror.getId(),
-                                mirror.getUrl(),
-                                mirror.getLayout() != null ? mirror.getLayout() : "default",
-                                false,
-                                false,
-                                mirror.getMirrorOf(),
-                                mirror.getMirrorOfLayouts() != null ? mirror.getMirrorOfLayouts() : "*");
-                        LOG.debug("Configured Maven mirror id={} url={} mirrorOf={}",
-                                mirror.getId(), mirror.getUrl(), mirror.getMirrorOf());
-                    }
-                }
-            }
-
-            // Configure servers (authentication)
-            if (settings.getServers() != null) {
-                for (Server server : settings.getServers()) {
-                    if (server.getId() != null) {
-                        AuthenticationBuilder authBuilder = new AuthenticationBuilder();
-                        if (server.getUsername() != null) {
-                            authBuilder.addUsername(server.getUsername());
-                        }
-                        if (server.getPassword() != null) {
-                            authBuilder.addPassword(server.getPassword());
-                        }
-                        if (server.getPrivateKey() != null) {
-                            authBuilder.addPrivateKey(server.getPrivateKey(), server.getPassphrase());
-                        }
-                        Authentication auth = authBuilder.build();
-                        authSelector.add(server.getId(), auth);
-                        LOG.debug("Configured authentication for server id={}", server.getId());
-                    }
-                }
-            }
-
-            // Configure proxies
-            if (settings.getProxies() != null) {
-                for (Proxy proxy : settings.getProxies()) {
-                    if (proxy.isActive() && proxy.getHost() != null) {
-                        Authentication auth = null;
-                        if (proxy.getUsername() != null && proxy.getPassword() != null) {
-                            auth = new AuthenticationBuilder()
-                                    .addUsername(proxy.getUsername())
-                                    .addPassword(proxy.getPassword())
-                                    .build();
-                        }
-                        org.eclipse.aether.repository.Proxy aetherProxy = new org.eclipse.aether.repository.Proxy(
-                                proxy.getProtocol() != null ? proxy.getProtocol() : "http",
-                                proxy.getHost(),
-                                proxy.getPort(),
-                                auth);
-                        proxySelector.add(aetherProxy, proxy.getNonProxyHosts());
-                        LOG.debug("Configured Maven proxy host={}:{}", proxy.getHost(), proxy.getPort());
-                    }
-                }
-            }
-
-            // Configure repositories from active profiles
-            Set<String> activeProfileIds = new HashSet<>();
-            if (settings.getActiveProfiles() != null) {
-                activeProfileIds.addAll(settings.getActiveProfiles());
-            }
-            if (settings.getProfiles() != null) {
-                for (Profile profile : settings.getProfiles()) {
-                    if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
-                        activeProfileIds.add(profile.getId());
-                    }
-                    if (activeProfileIds.contains(profile.getId()) && profile.getRepositories() != null) {
-                        for (Repository repo : profile.getRepositories()) {
-                            if (repo.getId() != null && repo.getUrl() != null) {
-                                RemoteRepository.Builder b = new RemoteRepository.Builder(
-                                        repo.getId(), "default", repo.getUrl());
-                                profileRepositories.add(b.build());
-                                LOG.debug("Added repository from active profile {}: id={} url={}",
-                                        profile.getId(), repo.getId(), repo.getUrl());
-                            }
-                        }
-                    }
-                }
-            }
+            configureMirrors(decrypted.getMirrors(), mirrorSelector);
+            configureServers(decrypted.getServers(), authSelector);
+            configureProxies(decrypted.getProxies(), proxySelector);
+            collectProfileRepositories(decrypted, env, systemProperties, profileRepositories);
         }
 
         INSTANCE = new MavenSettingsContext(settings, mirrorSelector, authSelector, proxySelector,
@@ -236,14 +205,328 @@ public class MavenSettingsContext {
         return INSTANCE;
     }
 
-    private static Settings parseSettings(Path settingsPath) throws IOException {
-        try (Reader reader = Files.newBufferedReader(settingsPath)) {
-            SettingsXpp3Reader settingsReader = new SettingsXpp3Reader();
-            return settingsReader.read(reader);
-        } catch (XmlPullParserException e) {
-            throw new IOException("Failed to parse Maven settings XML: " + settingsPath + ": " + e.getMessage(), e);
+    // ------------------------------------------------------------------ settings
+
+    /**
+     * Builds the effective settings the way Maven does: global settings (optional) merged over by user
+     * settings. An explicitly configured file must exist; with none configured the default
+     * {@code ~/.m2/settings.xml} is used when present, matching the {@code mvn} CLI.
+     */
+    private static Settings loadSettings(String settingsFilePath,
+                                         Map<String, String> env,
+                                         Properties systemProperties) throws IOException {
+        Path userSettings = null;
+        if (settingsFilePath != null && !settingsFilePath.trim().isEmpty()) {
+            userSettings = Path.of(settingsFilePath.trim());
+            if (!Files.exists(userSettings) || !Files.isRegularFile(userSettings)) {
+                throw new IOException("Maven settings file not found: " + settingsFilePath);
+            }
+        } else {
+            Path defaultUserSettings = Path.of(System.getProperty("user.home"), ".m2", DEFAULT_SETTINGS_SECURITY)
+                    .resolveSibling("settings.xml");
+            if (Files.exists(defaultUserSettings)) {
+                userSettings = defaultUserSettings;
+                LOG.info("Using default user Maven settings {}", defaultUserSettings);
+            }
+        }
+
+        Path globalSettings = firstExisting(
+                System.getProperty("maven.global.settings"),
+                env.get("MAVEN_GLOBAL_SETTINGS"));
+        if (globalSettings != null) {
+            LOG.info("Using global Maven settings {}", globalSettings);
+        }
+
+        if (userSettings == null && globalSettings == null) {
+            return null;
+        }
+
+        DefaultSettingsBuildingRequest request = new DefaultSettingsBuildingRequest();
+        request.setSystemProperties(interpolationProperties(env, systemProperties));
+        request.setUserProperties(new Properties());
+        if (globalSettings != null) {
+            request.setGlobalSettingsFile(globalSettings.toFile());
+        }
+        if (userSettings != null) {
+            request.setUserSettingsFile(userSettings.toFile());
+        }
+
+        SettingsBuildingResult result;
+        try {
+            result = new DefaultSettingsBuilder(
+                    new DefaultSettingsReader(),
+                    new DefaultSettingsWriter(),
+                    new DefaultSettingsValidator()).build(request);
+        } catch (SettingsBuildingException e) {
+            throw new IOException("Failed to parse Maven settings XML: " + describe(e.getProblems()), e);
+        }
+
+        for (SettingsProblem problem : result.getProblems()) {
+            if (isWarningOrAbove(problem)) {
+                LOG.warn("Maven settings: {}", problem.getMessage());
+            }
+        }
+        if (userSettings != null) {
+            LOG.info("Loaded Maven settings from {}", userSettings);
+        }
+        return result.getEffectiveSettings();
+    }
+
+    /**
+     * Properties used for settings interpolation and profile activation. Maven exposes the environment
+     * to interpolation as {@code ${env.NAME}}; it is added here (as {@code env.NAME}) so property
+     * activation behaves the same way, while real system properties win on conflict.
+     */
+    private static Properties interpolationProperties(Map<String, String> env, Properties systemProperties) {
+        Properties properties = new Properties();
+        if (env != null) {
+            for (Map.Entry<String, String> entry : env.entrySet()) {
+                properties.setProperty("env." + entry.getKey(), entry.getValue());
+            }
+        }
+        if (systemProperties != null) {
+            properties.putAll(systemProperties);
+        }
+        return properties;
+    }
+
+    private static Path firstExisting(String... candidates) {
+        for (String candidate : candidates) {
+            if (candidate != null && !candidate.trim().isEmpty()) {
+                Path path = Path.of(candidate.trim());
+                if (Files.isRegularFile(path)) {
+                    return path;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Decrypts {@code {encrypted}} passwords using the Maven master password from
+     * {@code -Dsettings.security}, else {@code ~/.m2/settings-security.xml}.
+     * A decryption failure fails initialization: sending ciphertext as a password would surface later
+     * as an unexplainable 401.
+     */
+    private static Settings decrypt(Settings settings) throws IOException {
+        String configured = System.getProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION);
+        Path securityFile = configured != null && !configured.trim().isEmpty()
+                ? Path.of(configured.trim())
+                : Path.of(System.getProperty("user.home"), ".m2", DEFAULT_SETTINGS_SECURITY);
+
+        DefaultSecDispatcher dispatcher = new DefaultSecDispatcher(new DefaultPlexusCipher());
+        if (Files.isRegularFile(securityFile)) {
+            dispatcher.setConfigurationFile(securityFile.toAbsolutePath().toString());
+        }
+
+        SettingsDecryptionResult result = new DefaultSettingsDecrypter(dispatcher)
+                .decrypt(new DefaultSettingsDecryptionRequest(settings));
+
+        List<String> errors = new ArrayList<>();
+        for (SettingsProblem problem : result.getProblems()) {
+            if (isError(problem)) {
+                errors.add(problem.getMessage());
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw new IOException("Failed to decrypt Maven settings: " + String.join("; ", errors));
+        }
+        // Servers/proxies carry the decrypted credentials; mirrors are unaffected.
+        settings.setServers(result.getServers());
+        settings.setProxies(result.getProxies());
+        return settings;
+    }
+
+    private static boolean isError(SettingsProblem problem) {
+        SettingsProblem.Severity severity = problem.getSeverity();
+        return severity == SettingsProblem.Severity.ERROR || severity == SettingsProblem.Severity.FATAL;
+    }
+
+    private static boolean isWarningOrAbove(SettingsProblem problem) {
+        return isError(problem) || problem.getSeverity() == SettingsProblem.Severity.WARNING;
+    }
+
+    private static String describe(List<SettingsProblem> problems) {
+        if (problems == null || problems.isEmpty()) {
+            return "unknown parse error";
+        }
+        Set<String> messages = new TreeSet<>();
+        for (SettingsProblem problem : problems) {
+            messages.add(problem.getMessage());
+        }
+        return String.join("; ", messages);
+    }
+
+    // ------------------------------------------------------------------ selectors
+
+    private static void configureMirrors(List<Mirror> mirrors, DefaultMirrorSelector selector) {
+        if (mirrors == null) {
+            return;
+        }
+        for (Mirror mirror : mirrors) {
+            if (mirror.getUrl() == null || mirror.getMirrorOf() == null) {
+                continue;
+            }
+            boolean blocked = mirror.isBlocked();
+            selector.add(
+                    mirror.getId(),
+                    mirror.getUrl(),
+                    mirror.getLayout() != null ? mirror.getLayout() : "default",
+                    blocked,
+                    blocked,
+                    mirror.getMirrorOf(),
+                    mirror.getMirrorOfLayouts() != null ? mirror.getMirrorOfLayouts() : "*");
+            LOG.debug("Configured Maven mirror id={} url={} mirrorOf={}",
+                    mirror.getId(), mirror.getUrl(), mirror.getMirrorOf());
         }
     }
+
+    private static void configureServers(List<Server> servers, DefaultAuthenticationSelector selector) {
+        if (servers == null) {
+            return;
+        }
+        for (Server server : servers) {
+            if (server.getId() == null) {
+                continue;
+            }
+            AuthenticationBuilder authBuilder = new AuthenticationBuilder();
+            if (server.getUsername() != null) {
+                authBuilder.addUsername(server.getUsername());
+            }
+            if (server.getPassword() != null) {
+                authBuilder.addPassword(server.getPassword());
+            }
+            if (server.getPrivateKey() != null) {
+                authBuilder.addPrivateKey(server.getPrivateKey(), server.getPassphrase());
+            }
+            selector.add(server.getId(), authBuilder.build());
+            LOG.debug("Configured authentication for server id={}", server.getId());
+        }
+    }
+
+    private static void configureProxies(List<Proxy> proxies, DefaultProxySelector selector) {
+        if (proxies == null) {
+            return;
+        }
+        for (Proxy proxy : proxies) {
+            if (!proxy.isActive() || proxy.getHost() == null) {
+                continue;
+            }
+            Authentication auth = null;
+            if (proxy.getUsername() != null && proxy.getPassword() != null) {
+                auth = new AuthenticationBuilder()
+                        .addUsername(proxy.getUsername())
+                        .addPassword(proxy.getPassword())
+                        .build();
+            }
+            org.eclipse.aether.repository.Proxy aetherProxy = new org.eclipse.aether.repository.Proxy(
+                    proxy.getProtocol() != null ? proxy.getProtocol() : "http",
+                    proxy.getHost(),
+                    proxy.getPort(),
+                    auth);
+            selector.add(aetherProxy, proxy.getNonProxyHosts());
+            LOG.debug("Configured Maven proxy host={}:{}", proxy.getHost(), proxy.getPort());
+        }
+    }
+
+    /**
+     * Collects repositories from active profiles. Explicit {@code <activeProfiles>} win; otherwise a
+     * profile is active when its property or JDK activation matches; {@code activeByDefault} profiles
+     * apply only when nothing else activated, matching Maven's {@code DefaultProfileSelector}.
+     */
+    private static void collectProfileRepositories(Settings settings,
+                                                   Map<String, String> env,
+                                                   Properties systemProperties,
+                                                   List<RemoteRepository> target) {
+        if (settings.getProfiles() == null || settings.getProfiles().isEmpty()) {
+            return;
+        }
+        Set<String> explicit = new TreeSet<>(settings.getActiveProfiles() == null
+                ? Collections.emptyList() : settings.getActiveProfiles());
+
+        DefaultProfileActivationContext context = new DefaultProfileActivationContext()
+                .setSystemProperties(interpolationProperties(env, systemProperties))
+                .setUserProperties(Collections.emptyMap());
+        PropertyProfileActivator propertyActivator = new PropertyProfileActivator();
+        JdkVersionProfileActivator jdkActivator = new JdkVersionProfileActivator();
+        ModelProblemCollector problems = new CollectingProblems();
+
+        List<Profile> active = new ArrayList<>();
+        for (Profile profile : settings.getProfiles()) {
+            if (explicit.contains(profile.getId())) {
+                active.add(profile);
+                continue;
+            }
+            if (profile.getActivation() == null) {
+                continue;
+            }
+            org.apache.maven.model.Profile modelProfile = activationView(profile);
+            if (propertyActivator.presentInConfig(modelProfile, context, problems)
+                    && propertyActivator.isActive(modelProfile, context, problems)) {
+                active.add(profile);
+            } else if (jdkActivator.presentInConfig(modelProfile, context, problems)
+                    && jdkActivator.isActive(modelProfile, context, problems)) {
+                active.add(profile);
+            }
+        }
+        if (active.isEmpty()) {
+            for (Profile profile : settings.getProfiles()) {
+                if (profile.getActivation() != null && profile.getActivation().isActiveByDefault()) {
+                    active.add(profile);
+                }
+            }
+        }
+
+        for (Profile profile : active) {
+            if (profile.getRepositories() == null) {
+                continue;
+            }
+            for (Repository repo : profile.getRepositories()) {
+                if (repo.getId() == null || repo.getUrl() == null) {
+                    continue;
+                }
+                target.add(new RemoteRepository.Builder(repo.getId(), "default", repo.getUrl()).build());
+                LOG.debug("Added repository from active profile {}: id={} url={}",
+                        profile.getId(), repo.getId(), repo.getUrl());
+            }
+        }
+        // Plugin repositories are intentionally ignored: only dependency resolution happens in this
+        // provider, so <pluginRepositories> has no effect on analysis results.
+    }
+
+    /**
+     * Maven's profile activators take a model profile; settings profiles carry the same activation
+     * fields but a different type, so expose just the activation view they read.
+     */
+    private static org.apache.maven.model.Profile activationView(Profile profile) {
+        org.apache.maven.model.Activation activation = new org.apache.maven.model.Activation();
+        activation.setActiveByDefault(profile.getActivation().isActiveByDefault());
+        activation.setJdk(profile.getActivation().getJdk());
+        if (profile.getActivation().getProperty() != null) {
+            org.apache.maven.model.ActivationProperty property = new org.apache.maven.model.ActivationProperty();
+            property.setName(profile.getActivation().getProperty().getName());
+            property.setValue(profile.getActivation().getProperty().getValue());
+            activation.setProperty(property);
+        }
+        org.apache.maven.model.Profile view = new org.apache.maven.model.Profile();
+        view.setId(profile.getId());
+        view.setActivation(activation);
+        return view;
+    }
+
+    private static final class CollectingProblems implements ModelProblemCollector {
+        private final List<ModelProblemCollectorRequest> problems = new ArrayList<>();
+
+        @Override
+        public void add(ModelProblemCollectorRequest request) {
+            problems.add(request);
+            if (request.getSeverity() == org.apache.maven.model.building.ModelProblem.Severity.FATAL) {
+                LOG.warn("Profile activation: {}", request.getMessage());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ TLS
 
     /**
      * Builds a JKS truststore from the given PEM certificate bundle and JDK system cacerts.
