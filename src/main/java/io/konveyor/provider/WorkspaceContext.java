@@ -288,19 +288,11 @@ public class WorkspaceContext {
                 generateSyntheticPom(pomXml, resolvedDeps);
             }
 
-            Path depWorkDir = Path.of(System.getProperty("user.home"), ".java-provider-work", String.valueOf(id));
-            tempDirs.add(depWorkDir);
-            DependencyResolver resolver = new DependencyResolver(decompiler);
-            try {
-                DependencyResolver.ResolveResult depResult = resolver.resolve(resolvedDeps, depWorkDir);
-                if (!depResult.sourceDirs().isEmpty()) {
-                    indexDependencySources(depResult.sourceDirs());
-                    LOG.info("Indexed {} dependency source dirs from archive ({} decompiled)",
-                            depResult.sourceDirs().size(), depResult.decompiledCount());
-                }
-            } catch (Exception e) {
-                LOG.warn("Failed to resolve dependency sources from archive: {}", e.getMessage());
-            }
+            // Dependency jars are identified (and reported through GetDependencies) but deliberately not
+            // indexed for symbol matching. The reference Go provider matches only the decompiled archive
+            // contents for binary input; indexing third-party jars turns every library class into an
+            // incident (acmeair-webapp: 1362 spurious matches) and duplicates what java.dependency and
+            // label scoping already report.
         }
     }
 
