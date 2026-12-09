@@ -60,6 +60,19 @@ resilience & security) and build-tool parity (Maven + Gradle Groovy/Kotlin-DSL +
 binary WAR/EAR) are also done and gated. Remaining work is compatibility-matrix breadth (full-mode,
 `mvn://`, Java 8/17/21 bytecode) and the parity-ledger sign-off; see `TEST_PLAN.md` exit criteria.
 
+## Provider configuration
+
+The provider reads settings through the gRPC `Config.providerSpecificConfig` map. Keys the hub and
+kantra set:
+
+| Key | Meaning |
+|---|---|
+| `mavenSettingsFile` / `mavenCaFile` / `mavenInsecure` | Maven credentials, custom CA and TLS mode (see W1 in `RISK_MITIGATION_PLAN.md`) |
+| `mavenCacheDir` | Local Maven repository for this workspace |
+| `mavenIndexPath` | Maven SHA-1 index for binary-JAR identification. kantra passes the install **directory**; the `maven-index.txt` inside it is used |
+| `depOpenSourceLabelsFile` | Open-source label patterns for dependency classification |
+| `strictAssets` | When `true`, a configured `mavenIndexPath` or `depOpenSourceLabelsFile` that is missing, unreadable or empty **fails Init** instead of degrading silently. The operator's `javanative` Extension CR and kantra's `--java-provider=native` set it to `true`; with it unset (default) the provider logs a WARN naming the file and the consequence and continues |
+
 ## Repository docs
 
 | Doc | Purpose |

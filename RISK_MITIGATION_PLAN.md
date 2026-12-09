@@ -250,6 +250,8 @@ the earlier os-maven-plugin one).**
 
 ## W6 — Loud failures for missing or empty assets (R6, Medium)
 
+Status: **done 2026-12-09.**
+
 **Provenance.** `buildtool/DependencyLabeler.java:34-49` logs `Loaded {} open-source label patterns` and continues on zero patterns or `IOException`. `buildtool/MavenShaIndex.java:36` logs at DEBUG when the index file is missing. The "Loaded 0" seen on the cluster was caused by a stub test image with an empty file, but the silent-continue behavior is real: an empty or missing index changes dependency labels and binary artifact identification without any error.
 
 **Change.**
@@ -257,7 +259,21 @@ the earlier os-maven-plugin one).**
 2. Add a provider-specific config key `strictAssets` (default `false`). When `true`, the same conditions fail `Init`. Set it to `true` in the operator template and in kantra's `GetConfig` for native, so product deployments fail loudly.
 3. Document both keys in `README.md`.
 
-**Acceptance.** Unit tests for: missing file (WARN, continue), empty file (WARN, continue), both with `strictAssets=true` (Init fails with a message naming the file).
+**What was done.**
+- New `buildtool/AssetValidation`: one check per configured asset — exists, readable, at least one
+  non-comment line — returning a name/path/problem. `enforce` WARNs with the consequence
+  (labels disabled / binary JARs unidentified) and, when `strictAssets=true`, throws an
+  `IOException` naming every failed file.
+- `WorkspaceContext` validates `depOpenSourceLabelsFile` and `mavenIndexPath` in its constructor, so
+  the check runs at `Init`. `mavenIndexPath` mirrors `mavenIndexFileFrom`: a configured directory
+  resolves to its `maven-index.txt`. Unconfigured assets never fail.
+- `strictAssets: true` is set in the operator's `javanative` Extension CR template and in kantra's
+  `GetConfig` for native (both modes); default remains `false` for bare-image use.
+- README documents all provider-specific config keys including `strictAssets`.
+
+**Acceptance.** Unit tests for: missing file (WARN, continue), empty file (WARN, continue), both with
+`strictAssets=true` (Init fails with a message naming the file) — `StrictAssetsTest` (7 tests), plus
+kantra's native-mode config test asserts `strictAssets: true`. Full suite: 309 tests, 0 failures.
 
 ---
 

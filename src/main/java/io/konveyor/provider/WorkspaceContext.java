@@ -10,6 +10,7 @@ import io.konveyor.provider.buildtool.DependencyLabeler;
 import io.konveyor.provider.buildtool.DependencyResolver;
 import io.konveyor.provider.buildtool.GradleBuildTool;
 import io.konveyor.provider.buildtool.MavenBuildTool;
+import io.konveyor.provider.buildtool.AssetValidation;
 import io.konveyor.provider.buildtool.MavenSettingsContext;
 import io.konveyor.provider.decompiler.ArchiveHandler;
 import io.konveyor.provider.decompiler.VineflowerDecompiler;
@@ -48,6 +49,7 @@ public class WorkspaceContext {
     private static final Path DEFAULT_MAVEN_INDEX_PATH = Path.of("/usr/local/etc/maven-index.txt");
     private final DependencyLabeler labeler;
     private final MavenSettingsContext mavenSettings;
+    private final boolean strictAssets;
     private BuildTool buildTool;
     private List<BuildTool.ResolvedDependency> resolvedDeps;
     private List<BuildTool.DagEntry> resolvedDag;
@@ -57,7 +59,8 @@ public class WorkspaceContext {
     // doesn't leak disk across Init/Stop cycles.
     private final List<Path> tempDirs = new java.util.concurrent.CopyOnWriteArrayList<>();
 
-    public WorkspaceContext(long id, String location, String analysisMode, Config config, int contextLines) {
+    public WorkspaceContext(long id, String location, String analysisMode, Config config, int contextLines)
+            throws IOException {
         this(id, location, analysisMode, config, contextLines, new MavenSettingsContext());
     }
 
@@ -66,7 +69,7 @@ public class WorkspaceContext {
      * the Aether proxy all come from this instance, never from JVM-global state.
      */
     public WorkspaceContext(long id, String location, String analysisMode, Config config,
-                            int contextLines, MavenSettingsContext mavenSettings) {
+                            int contextLines, MavenSettingsContext mavenSettings) throws IOException {
         this.id = id;
         this.location = location;
         this.analysisMode = analysisMode;
@@ -74,6 +77,27 @@ public class WorkspaceContext {
         this.includedPaths = extractIncludedPaths(config);
         this.labeler = createLabeler(config);
         this.mavenSettings = mavenSettings;
+        this.strictAssets = extractBoolConfig(config, "strictAssets");
+        validateConfiguredAssets();
+    }
+
+    /**
+     * W6: a configured-but-unusable asset (missing/empty label patterns or SHA index) silently
+     * changes results. Always WARN with the consequence; with {@code strictAssets=true} fail Init.
+     */
+    private void validateConfiguredAssets() throws IOException {
+        AssetValidation.Asset labels = AssetValidation.check(
+                "depOpenSourceLabelsFile",
+                extractStringConfig(config, "depOpenSourceLabelsFile"), null);
+        String configuredIndex = extractStringConfig(config, "mavenIndexPath");
+        // Mirror mavenIndexFileFrom: kantra passes the install directory; the asset is the
+        // maven-index.txt inside it.
+        if (configuredIndex != null && Files.isDirectory(Path.of(configuredIndex.trim()))) {
+            configuredIndex = Path.of(configuredIndex.trim()).resolve("maven-index.txt").toString();
+        }
+        AssetValidation.Asset index = AssetValidation.check(
+                "mavenIndexPath", configuredIndex, null);
+        AssetValidation.enforce(java.util.Arrays.asList(labels, index), strictAssets);
     }
 
     MavenSettingsContext getMavenSettings() {
