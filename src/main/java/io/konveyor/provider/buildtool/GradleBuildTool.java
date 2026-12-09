@@ -34,7 +34,16 @@ public class GradleBuildTool implements BuildTool {
 
     private static final int TIMEOUT_MINUTES = 10;
 
+    private final MavenSettingsContext settings;
     private String gradleVersion;
+
+    public GradleBuildTool() {
+        this(new MavenSettingsContext());
+    }
+
+    public GradleBuildTool(MavenSettingsContext settings) {
+        this.settings = settings;
+    }
 
     @Override
     public Type getType() {
@@ -290,13 +299,13 @@ public class GradleBuildTool implements BuildTool {
     List<String> runCommand(List<String> command, Path projectDir) {
         try {
             List<String> effectiveCommand = new ArrayList<>(command);
-            if (MavenSettingsContext.getInstance().isInsecure() && !effectiveCommand.contains("--insecure")) {
+            if (settings.isInsecure() && !effectiveCommand.contains("--insecure")) {
                 effectiveCommand.add("--insecure");
             }
             ProcessBuilder pb = new ProcessBuilder(effectiveCommand)
                     .directory(projectDir.toFile())
                     .redirectErrorStream(false);
-            Map<String, String> gradleEnv = MavenSettingsContext.getInstance().getGradleEnvironment();
+            Map<String, String> gradleEnv = settings.getGradleEnvironment();
             if (!gradleEnv.isEmpty()) {
                 pb.environment().putAll(gradleEnv);
             }

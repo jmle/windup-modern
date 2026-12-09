@@ -41,10 +41,13 @@ class GrpcMvnUriAnalysisTest {
     static void setUp() throws Exception {
         installArtifact();  // com.example.lib:widget:1.0 -> temp local repo
 
-        savedRepo = System.getProperty("maven.repo.local");
-        savedOffline = System.getProperty("maven.offline");
-        System.setProperty("maven.repo.local", tempDir.resolve("m2").toString());
-        System.setProperty("maven.offline", "true");
+        Path settings = tempDir.resolve("offline-settings.xml");
+        Files.writeString(settings, """
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <localRepository>%s</localRepository>
+                  <offline>true</offline>
+                </settings>
+                """.formatted(tempDir.resolve("m2")));
 
         JavaProviderService providerService = new JavaProviderService(10);
         server = InProcessServerBuilder.forName(SERVER_NAME).directExecutor()
@@ -55,6 +58,10 @@ class GrpcMvnUriAnalysisTest {
         InitResponse init = stub.init(Config.newBuilder()
                 .setLocation("mvn://com.example.lib:widget:1.0")
                 .setAnalysisMode("full")
+                .setProviderSpecificConfig(com.google.protobuf.Struct.newBuilder()
+                        .putFields("mavenSettingsFile", com.google.protobuf.Value.newBuilder()
+                                .setStringValue(settings.toString()).build())
+                        .build())
                 .build());
         assertThat(init.getSuccessful()).as("Init on mvn:// must succeed: %s", init.getError()).isTrue();
         workspaceId = init.getId();
@@ -64,8 +71,6 @@ class GrpcMvnUriAnalysisTest {
     static void tearDown() throws Exception {
         if (channel != null) channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
         if (server != null) server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
-        restore("maven.repo.local", savedRepo);
-        restore("maven.offline", savedOffline);
     }
 
     @Test

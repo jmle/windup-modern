@@ -6,6 +6,7 @@ import org.eclipse.aether.repository.RemoteRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -25,7 +26,6 @@ class MavenBuildToolTest {
 
     @Test
     void declaredRepositoryDoesNotReplaceCentral() {
-        MavenSettingsContext.reset();
         Model model = new Model();
         Repository declared = new Repository();
         declared.setId("corp");
@@ -280,8 +280,12 @@ class MavenBuildToolTest {
         System.clearProperty("maven.repo.local");
     }
 
-    private void useLocalRepo(Path repo) {
-        System.setProperty("maven.repo.local", repo.toString());
+    private MavenBuildTool useLocalRepo(Path repo) {
+        try {
+            return new MavenBuildTool(new MavenSettingsContextTest().offlineContext(repo));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void writeRepoPom(Path repo, String g, String a, String v, String xml) throws Exception {
@@ -309,7 +313,7 @@ class MavenBuildToolTest {
     @Test
     void findsVersionViaNestedImportBom() throws Exception {
         Path repo = tempDir.resolve("repo");
-        useLocalRepo(repo);
+        MavenBuildTool tool = useLocalRepo(repo);
 
         // outer BOM imports a nested BOM, which manages the target
         writeRepoPom(repo, "com.example", "outer-bom", "1.0", """
@@ -333,7 +337,7 @@ class MavenBuildToolTest {
                 </project>
                 """);
 
-        String v = new MavenBuildTool().findManagedVersion(
+        String v = tool.findManagedVersion(
                 projectImporting("com.example", "outer-bom", "1.0"), "com.example", "target-lib");
         assertThat(v).isEqualTo("9.9");
     }
@@ -341,7 +345,7 @@ class MavenBuildToolTest {
     @Test
     void findsVersionViaBomParentChainAndProperty() throws Exception {
         Path repo = tempDir.resolve("repo");
-        useLocalRepo(repo);
+        MavenBuildTool tool = useLocalRepo(repo);
 
         // leaf BOM inherits a parent that manages the target via a property defined in the parent
         writeRepoPom(repo, "com.example", "bom-parent", "1.0", """
@@ -363,7 +367,7 @@ class MavenBuildToolTest {
                 </project>
                 """);
 
-        String v = new MavenBuildTool().findManagedVersion(
+        String v = tool.findManagedVersion(
                 projectImporting("com.example", "leaf-bom", "1.0"), "com.example", "target-lib");
         assertThat(v).isEqualTo("7.7");
     }
@@ -371,7 +375,7 @@ class MavenBuildToolTest {
     @Test
     void returnsNullWhenBomDoesNotManageTarget() throws Exception {
         Path repo = tempDir.resolve("repo");
-        useLocalRepo(repo);
+        MavenBuildTool tool = useLocalRepo(repo);
         writeRepoPom(repo, "com.example", "some-bom", "1.0", """
                 <project><modelVersion>4.0.0</modelVersion>
                   <groupId>com.example</groupId><artifactId>some-bom</artifactId>
@@ -383,7 +387,7 @@ class MavenBuildToolTest {
                 </project>
                 """);
 
-        String v = new MavenBuildTool().findManagedVersion(
+        String v = tool.findManagedVersion(
                 projectImporting("com.example", "some-bom", "1.0"), "com.example", "target-lib");
         assertThat(v).isNull();
     }
@@ -391,7 +395,7 @@ class MavenBuildToolTest {
     @Test
     void importCycleDoesNotStackOverflow() throws Exception {
         Path repo = tempDir.resolve("repo");
-        useLocalRepo(repo);
+        MavenBuildTool tool = useLocalRepo(repo);
         // bom-a imports bom-b imports bom-a (cycle); neither manages the target
         writeRepoPom(repo, "com.example", "bom-a", "1.0", """
                 <project><modelVersion>4.0.0</modelVersion>
@@ -414,7 +418,7 @@ class MavenBuildToolTest {
                 </project>
                 """);
 
-        String v = new MavenBuildTool().findManagedVersion(
+        String v = tool.findManagedVersion(
                 projectImporting("com.example", "bom-a", "1.0"), "com.example", "target-lib");
         assertThat(v).isNull();
     }

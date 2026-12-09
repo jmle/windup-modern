@@ -31,6 +31,8 @@ import java.util.stream.Stream;
  */
 public class DependencyResolver {
 
+    private final MavenSettingsContext settings;
+
     private static final Logger LOG = LoggerFactory.getLogger(DependencyResolver.class);
 
     private static final RemoteRepository MAVEN_CENTRAL = new RemoteRepository.Builder(
@@ -43,7 +45,12 @@ public class DependencyResolver {
     }
 
     public DependencyResolver(DecompilerService decompiler) {
+        this(decompiler, new MavenSettingsContext());
+    }
+
+    public DependencyResolver(DecompilerService decompiler, MavenSettingsContext settings) {
         this.decompiler = decompiler;
+        this.settings = settings;
     }
 
     public ResolveResult resolve(List<BuildTool.ResolvedDependency> deps, Path workDir) {
@@ -159,8 +166,8 @@ public class DependencyResolver {
 
         RepositorySystem repoSystem = newRepositorySystem();
         DefaultRepositorySystemSession session = newSession(repoSystem);
-        MavenSettingsContext.getInstance().applyToSession(session);
-        List<RemoteRepository> remoteRepos = MavenSettingsContext.getInstance().getEffectiveRepositories(List.of());
+        settings.applyToSession(session);
+        List<RemoteRepository> remoteRepos = settings.getEffectiveRepositories(List.of());
 
         int downloaded = 0;
         int failed = 0;
@@ -224,15 +231,12 @@ public class DependencyResolver {
         session.setLocalRepositoryManager(system.newLocalRepositoryManager(session, localRepo));
         session.setConfigProperty("aether.connector.connectTimeout", 10_000);
         session.setConfigProperty("aether.connector.requestTimeout", 30_000);
+        settings.applyToSession(session);
         return session;
     }
 
     private Path getLocalRepoPath() {
-        String m2Repo = System.getProperty("maven.repo.local");
-        if (m2Repo != null) {
-            return Path.of(m2Repo);
-        }
-        return Path.of(System.getProperty("user.home"), ".m2", "repository");
+        return settings.getLocalRepoPath();
     }
 
     public record ResolveResult(List<Path> sourceDirs, int decompiledCount) {}

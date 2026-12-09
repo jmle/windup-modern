@@ -67,6 +67,12 @@ import java.util.TreeSet;
  * {@link DefaultSettingsDecrypter} (so {@code {encrypted}} passwords plus {@code settings-security.xml}
  * work), and profile activation uses Maven's {@link PropertyProfileActivator} and
  * {@link JdkVersionProfileActivator} in addition to {@code <activeProfiles>}.
+ *
+ * <p>One instance belongs to one workspace; nothing here mutates JVM-global state except the TLS
+ * truststore, which is deliberately process-wide: {@code javax.net.ssl.trustStore} and insecure-TLS
+ * mode affect the JVM default SSL context, so all workspaces in one provider process share them. A
+ * second workspace that requests a *different* CA, or a different insecure flag, fails {@code Init}
+ * instead of silently flipping TLS for the first workspace.
  */
 public class MavenSettingsContext {
 
@@ -77,9 +83,16 @@ public class MavenSettingsContext {
 
     private static final String DEFAULT_SETTINGS_SECURITY = "settings-security.xml";
 
-    private static volatile MavenSettingsContext INSTANCE = new MavenSettingsContext();
+    // Process-wide TLS state: see the class javadoc. Guarded by initializeTls(); a second workspace
+    // that asks for different values fails Init rather than mutating TLS under the first one.
+    private static final Object TLS_LOCK = new Object();
+    private static volatile Path activeTrustStore;
+    private static volatile boolean insecureInitialized;
+    private static volatile boolean activeInsecure;
 
     private final Settings settings;
+    private final Path localRepoPath;
+    private final boolean offline;
     private final DefaultMirrorSelector mirrorSelector;
     private final DefaultAuthenticationSelector authSelector;
     private final DefaultProxySelector proxySelector;
@@ -87,14 +100,10 @@ public class MavenSettingsContext {
     private final Path trustStorePath;
     private final boolean insecure;
 
+    /** No settings configured: Maven Central, no credentials, default local repository. */
     public MavenSettingsContext() {
-        this.settings = null;
-        this.mirrorSelector = new DefaultMirrorSelector();
-        this.authSelector = new DefaultAuthenticationSelector();
-        this.proxySelector = new DefaultProxySelector();
-        this.profileRepositories = Collections.emptyList();
-        this.trustStorePath = null;
-        this.insecure = false;
+        this(null, new DefaultMirrorSelector(), new DefaultAuthenticationSelector(),
+                new DefaultProxySelector(), Collections.emptyList(), null, false, null, false);
     }
 
     private MavenSettingsContext(Settings settings,
@@ -103,7 +112,9 @@ public class MavenSettingsContext {
                                  DefaultProxySelector proxySelector,
                                  List<RemoteRepository> profileRepositories,
                                  Path trustStorePath,
-                                 boolean insecure) {
+                                 boolean insecure,
+                                 Path localRepoPath,
+                                 boolean offline) {
         this.settings = settings;
         this.mirrorSelector = mirrorSelector;
         this.authSelector = authSelector;
@@ -111,18 +122,8 @@ public class MavenSettingsContext {
         this.profileRepositories = profileRepositories;
         this.trustStorePath = trustStorePath;
         this.insecure = insecure;
-    }
-
-    public static MavenSettingsContext getInstance() {
-        return INSTANCE;
-    }
-
-    /**
-     * Test seam: drops any settings loaded by a previous test in the same JVM. Removed when the
-     * context becomes per-workspace instead of process-global.
-     */
-    static synchronized void reset() {
-        INSTANCE = new MavenSettingsContext();
+        this.localRepoPath = localRepoPath;
+        this.offline = offline;
     }
 
     /**
@@ -130,12 +131,25 @@ public class MavenSettingsContext {
      * Throws an {@link IOException} if a configured settings file or CA certificate is missing/malformed,
      * or if an encrypted credential cannot be decrypted.
      */
-    public static synchronized MavenSettingsContext initialize(String settingsFilePath,
-                                                               String caCertFilePath,
-                                                               boolean insecure,
-                                                               String cacheDir) throws IOException {
+    public static MavenSettingsContext initialize(String settingsFilePath,
+                                                  String caCertFilePath,
+                                                  boolean insecure,
+                                                  String cacheDir) throws IOException {
         return initialize(settingsFilePath, caCertFilePath, insecure, cacheDir,
                 System.getenv(), System.getProperties());
+    }
+
+    /** Same, with the gRPC {@code Config.proxy} merged into the Aether proxy selector. */
+    public static MavenSettingsContext initialize(String settingsFilePath,
+                                                  String caCertFilePath,
+                                                  boolean insecure,
+                                                  String cacheDir,
+                                                  org.eclipse.aether.repository.Proxy configProxy) throws IOException {
+        MavenSettingsContext context = initialize(settingsFilePath, caCertFilePath, insecure, cacheDir);
+        if (configProxy != null) {
+            context.proxySelector.add(configProxy, null);
+        }
+        return context;
     }
 
     /**
@@ -143,12 +157,12 @@ public class MavenSettingsContext {
      * environment and system properties, so env/property interpolation and profile activation are
      * deterministic under test.
      */
-    static synchronized MavenSettingsContext initialize(String settingsFilePath,
-                                                        String caCertFilePath,
-                                                        boolean insecure,
-                                                        String cacheDir,
-                                                        Map<String, String> env,
-                                                        Properties systemProperties) throws IOException {
+    static MavenSettingsContext initialize(String settingsFilePath,
+                                           String caCertFilePath,
+                                           boolean insecure,
+                                           String cacheDir,
+                                           Map<String, String> env,
+                                           Properties systemProperties) throws IOException {
         Path trustStore = null;
         if (caCertFilePath != null && !caCertFilePath.trim().isEmpty()) {
             Path caPath = Path.of(caCertFilePath.trim());
@@ -162,16 +176,10 @@ public class MavenSettingsContext {
                 LOG.info("Maven CA certificate file {} is empty; no custom truststore configured", caPath);
             } else {
                 trustStore = buildTrustStore(caPath);
-                System.setProperty("javax.net.ssl.trustStore", trustStore.toAbsolutePath().toString());
-                System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
                 LOG.info("Configured custom Maven CA truststore at {}", trustStore);
             }
         }
-
-        if (insecure) {
-            configureInsecureTls();
-            LOG.info("Configured insecure Maven TLS mode");
-        }
+        initializeTls(trustStore, insecure);
 
         Settings settings = loadSettings(settingsFilePath, env, systemProperties);
 
@@ -180,17 +188,21 @@ public class MavenSettingsContext {
         DefaultProxySelector proxySelector = new DefaultProxySelector();
         List<RemoteRepository> profileRepositories = new ArrayList<>();
 
+        Path localRepoPath = (cacheDir != null && !cacheDir.trim().isEmpty())
+                ? Path.of(cacheDir.trim()) : null;
+        boolean offline = false;
+
         if (settings != null) {
             Settings decrypted = decrypt(settings);
 
-            if ((cacheDir == null || cacheDir.isEmpty()) && decrypted.getLocalRepository() != null
+            if (localRepoPath == null && decrypted.getLocalRepository() != null
                     && !decrypted.getLocalRepository().trim().isEmpty()) {
-                System.setProperty("maven.repo.local", decrypted.getLocalRepository().trim());
+                localRepoPath = Path.of(decrypted.getLocalRepository().trim());
                 LOG.info("Using localRepository from settings.xml: {}", decrypted.getLocalRepository());
             }
 
             if (decrypted.isOffline()) {
-                System.setProperty("maven.offline", "true");
+                offline = true;
                 LOG.info("Enabled offline mode from settings.xml");
             }
 
@@ -200,9 +212,47 @@ public class MavenSettingsContext {
             collectProfileRepositories(decrypted, env, systemProperties, profileRepositories);
         }
 
-        INSTANCE = new MavenSettingsContext(settings, mirrorSelector, authSelector, proxySelector,
-                Collections.unmodifiableList(profileRepositories), trustStore, insecure);
-        return INSTANCE;
+        return new MavenSettingsContext(settings, mirrorSelector, authSelector, proxySelector,
+                Collections.unmodifiableList(profileRepositories), trustStore, insecure,
+                localRepoPath, offline);
+    }
+
+    /**
+     * Installs the process-wide TLS state exactly once. A workspace that requests a different CA
+     * bundle or insecure flag than the one already active fails instead of mutating TLS for the
+     * workspaces that initialized first. Null trustStore with insecure=false is compatible with
+     * anything (it is the JVM default).
+     */
+    private static void initializeTls(Path trustStore, boolean insecure) throws IOException {
+        synchronized (TLS_LOCK) {
+            Path activeStore = activeTrustStore;
+            boolean activeFlag = activeInsecure;
+            // CA: a second, different CA bundle under an active one is a conflict. Insecure: turning
+            // it on after the process was already initialized the other way is a conflict; enabling
+            // it when TLS was never configured (no CA, not insecure) is fine, matching how the hub
+            // serves one identity kind per provider process.
+            boolean conflicts = (trustStore != null && activeStore != null
+                    && !trustStore.equals(activeStore))
+                    || (insecureInitialized && trustStore != null)
+                    || (activeStore != null && insecure);
+            if (conflicts) {
+                throw new IOException("This provider process is already serving a workspace with a "
+                        + "different Maven TLS configuration (CA bundle or insecure mode); refusing to "
+                        + "change TLS underneath it. Restart the provider or use identical Maven "
+                        + "credentials/CA for all workspaces.");
+            }
+            if (trustStore != null && activeStore == null) {
+                System.setProperty("javax.net.ssl.trustStore", trustStore.toAbsolutePath().toString());
+                System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
+                activeTrustStore = trustStore;
+            }
+            if (insecure && !insecureInitialized) {
+                configureInsecureTls();
+                LOG.info("Configured insecure Maven TLS mode");
+                activeInsecure = true;
+                insecureInitialized = true;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ settings
@@ -710,5 +760,15 @@ public class MavenSettingsContext {
 
     public Settings getSettings() {
         return settings;
+    }
+
+    /** Local repository for this workspace: cacheDir, then settings localRepository, then ~/.m2. */
+    public Path getLocalRepoPath() {
+        return localRepoPath != null ? localRepoPath
+                : Path.of(System.getProperty("user.home"), ".m2", "repository");
+    }
+
+    public boolean isOffline() {
+        return offline;
     }
 }

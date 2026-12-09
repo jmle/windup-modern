@@ -61,20 +61,16 @@ class MavenArtifactDownloaderTest {
                 "<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId>"
                         + "<artifactId>foo</artifactId><version>1.0</version></project>");
 
-        String savedRepo = System.getProperty("maven.repo.local");
-        String savedOffline = System.getProperty("maven.offline");
         try {
-            System.setProperty("maven.repo.local", repo.toString());
-            System.setProperty("maven.offline", "true");  // resolve purely from the local repo, no network
-
-            Path out = new MavenArtifactDownloader().download("mvn://com.example:foo:1.0", tmp.resolve("work"));
+            MavenSettingsContext offline = new MavenSettingsContextTest()
+                    .offlineContext(repo);
+            Path out = new MavenArtifactDownloader(offline)
+                    .download("mvn://com.example:foo:1.0", tmp.resolve("work"));
 
             assertThat(out).exists();
             assertThat(out.getFileName().toString()).isEqualTo("foo-1.0.jar");
             assertThat(Files.readString(out)).isEqualTo("dummy-jar-bytes");
         } finally {
-            restore("maven.repo.local", savedRepo);
-            restore("maven.offline", savedOffline);
         }
     }
 
@@ -90,21 +86,16 @@ class MavenArtifactDownloaderTest {
                         + "<artifactId>customers-tomcat</artifactId><version>0.0.1</version>"
                         + "<packaging>war</packaging></project>");
 
-        String savedRepo = System.getProperty("maven.repo.local");
-        String savedOffline = System.getProperty("maven.offline");
         try {
-            System.setProperty("maven.repo.local", repo.toString());
-            System.setProperty("maven.offline", "true");
-
-            Path out = new MavenArtifactDownloader()
+            MavenSettingsContext offline = new MavenSettingsContextTest()
+                    .offlineContext(repo);
+            Path out = new MavenArtifactDownloader(offline)
                     .download("mvn://io.konveyor.demo:customers-tomcat:0.0.1:war", tmp.resolve("work"));
 
             assertThat(out).exists();
             assertThat(out.getFileName().toString()).isEqualTo("customers-tomcat-0.0.1.war");
             assertThat(Files.readString(out)).isEqualTo("dummy-war-bytes");
         } finally {
-            restore("maven.repo.local", savedRepo);
-            restore("maven.offline", savedOffline);
         }
     }
 

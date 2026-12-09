@@ -26,6 +26,8 @@ import java.util.List;
 
 public class MavenArtifactDownloader {
 
+    private final MavenSettingsContext settings;
+
     private static final Logger LOG = LoggerFactory.getLogger(MavenArtifactDownloader.class);
     private static final String MVN_URI_PREFIX = "mvn://";
 
@@ -38,6 +40,14 @@ public class MavenArtifactDownloader {
     // (it names the output <artifact>-<version>.<type>). Defaults to "jar".
     public record MvnCoordinates(String groupId, String artifactId, String version,
                                   String type, Path outputDir) {}
+
+    public MavenArtifactDownloader() {
+        this(new MavenSettingsContext());
+    }
+
+    public MavenArtifactDownloader(MavenSettingsContext settings) {
+        this.settings = settings;
+    }
 
     public static MvnCoordinates parseUri(String uri) {
         String stripped = uri.substring(MVN_URI_PREFIX.length());
@@ -85,17 +95,11 @@ public class MavenArtifactDownloader {
         RepositorySystem system = locator.getService(RepositorySystem.class);
 
         DefaultRepositorySystemSession session = MavenRepositorySystemUtils.newSession();
-        // Honor the configured local cache (set from the `mavenCacheDir` provider config via
-        // `maven.repo.local`); fall back to the default ~/.m2/repository.
-        String localRepoProp = System.getProperty("maven.repo.local");
-        Path localRepoPath = (localRepoProp != null && !localRepoProp.isEmpty())
-                ? Path.of(localRepoProp)
-                : Path.of(System.getProperty("user.home"), ".m2", "repository");
-        LocalRepository localRepo = new LocalRepository(localRepoPath.toFile());
+        // Per-workspace local cache (`mavenCacheDir` provider config) and offline flag.
+        LocalRepository localRepo = new LocalRepository(settings.getLocalRepoPath().toFile());
         session.setLocalRepositoryManager(system.newLocalRepositoryManager(session, localRepo));
-        // Air-gapped / offline support: resolve only from the local cache when requested.
-        session.setOffline(Boolean.getBoolean("maven.offline"));
-        MavenSettingsContext.getInstance().applyToSession(session);
+        session.setOffline(settings.isOffline());
+        settings.applyToSession(session);
 
         // Aether coordinate form: groupId:artifactId:extension:version
         String coordsStr = coords.groupId() + ":" + coords.artifactId() + ":" + coords.type()
@@ -104,8 +108,7 @@ public class MavenArtifactDownloader {
         Artifact artifact = new DefaultArtifact(coordsStr);
         ArtifactRequest request = new ArtifactRequest();
         request.setArtifact(artifact);
-        request.setRepositories(
-                MavenSettingsContext.getInstance().getEffectiveRepositories(List.of()));
+        request.setRepositories(settings.getEffectiveRepositories(List.of()));
 
         ArtifactResult result = system.resolveArtifact(session, request);
         return result.getArtifact().getFile().toPath();

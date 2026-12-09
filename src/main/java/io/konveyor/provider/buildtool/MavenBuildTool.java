@@ -41,8 +41,19 @@ public class MavenBuildTool implements BuildTool {
 
     private static final Logger LOG = LoggerFactory.getLogger(MavenBuildTool.class);
 
+    private final MavenSettingsContext settings;
+
+
     private static final RemoteRepository MAVEN_CENTRAL = new RemoteRepository.Builder(
             "central", "default", "https://repo.maven.apache.org/maven2/").build();
+
+    public MavenBuildTool() {
+        this(new MavenSettingsContext());
+    }
+
+    public MavenBuildTool(MavenSettingsContext settings) {
+        this.settings = settings;
+    }
 
     @Override
     public Type getType() {
@@ -520,7 +531,7 @@ public class MavenBuildTool implements BuildTool {
         session.setLocalRepositoryManager(system.newLocalRepositoryManager(session, localRepo));
         session.setConfigProperty("aether.connector.connectTimeout", 10_000);
         session.setConfigProperty("aether.connector.requestTimeout", 30_000);
-        MavenSettingsContext.getInstance().applyToSession(session);
+        settings.applyToSession(session);
         return session;
     }
 
@@ -534,7 +545,7 @@ public class MavenBuildTool implements BuildTool {
         }
         // Always include Central: a project-declared repository supplements it, it does not replace it.
         repos.add(MAVEN_CENTRAL);
-        List<RemoteRepository> effective = MavenSettingsContext.getInstance().getEffectiveRepositories(repos);
+        List<RemoteRepository> effective = settings.getEffectiveRepositories(repos);
         LOG.debug("Remote repositories for resolution: {}", effective.stream()
                 .map(r -> r.getId() + "=" + r.getUrl()).toList());
         return effective;
@@ -542,11 +553,7 @@ public class MavenBuildTool implements BuildTool {
 
     @Override
     public Path getLocalRepoPath() {
-        String m2Repo = System.getProperty("maven.repo.local");
-        if (m2Repo != null) {
-            return Path.of(m2Repo);
-        }
-        return Path.of(System.getProperty("user.home"), ".m2", "repository");
+        return settings.getLocalRepoPath();
     }
 
     static Path resolveJarPath(Path localRepo, String groupId, String artifactId,

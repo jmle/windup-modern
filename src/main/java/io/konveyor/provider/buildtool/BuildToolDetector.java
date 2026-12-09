@@ -20,15 +20,19 @@ public class BuildToolDetector {
     }
 
     public static BuildTool detect(Path projectDir, Path mavenIndexPath) {
+        return detect(projectDir, mavenIndexPath, new MavenSettingsContext());
+    }
+
+    public static BuildTool detect(Path projectDir, Path mavenIndexPath, MavenSettingsContext settings) {
         if (Files.exists(projectDir.resolve("build.gradle"))
                 || Files.exists(projectDir.resolve("build.gradle.kts"))) {
             LOG.info("Detected Gradle project at {}", projectDir);
-            return new GradleBuildTool();
+            return new GradleBuildTool(settings);
         }
 
         if (Files.exists(projectDir.resolve("pom.xml"))) {
             LOG.info("Detected Maven project at {}", projectDir);
-            return new MavenBuildTool();
+            return new MavenBuildTool(settings);
         }
 
         String name = projectDir.getFileName().toString().toLowerCase();
@@ -38,6 +42,6 @@ public class BuildToolDetector {
         }
 
         LOG.info("Defaulting to Maven build tool for {}", projectDir);
-        return new MavenBuildTool();
+        return new MavenBuildTool(settings);
     }
 }

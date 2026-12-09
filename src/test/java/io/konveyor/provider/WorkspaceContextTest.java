@@ -27,7 +27,7 @@ class WorkspaceContextTest {
     void gradleProjectWithPomFallsBackToMaven() throws Exception {
         touch("build.gradle");
         touch("pom.xml");
-        BuildTool alt = WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.GRADLE);
+        BuildTool alt = WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.GRADLE, new io.konveyor.provider.buildtool.MavenSettingsContext());
         assertThat(alt).isNotNull();
         assertThat(alt.getType()).isEqualTo(BuildTool.Type.MAVEN);
     }
@@ -36,7 +36,7 @@ class WorkspaceContextTest {
     void mavenProjectWithGradleFallsBackToGradle() throws Exception {
         touch("pom.xml");
         touch("build.gradle");
-        BuildTool alt = WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.MAVEN);
+        BuildTool alt = WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.MAVEN, new io.konveyor.provider.buildtool.MavenSettingsContext());
         assertThat(alt).isNotNull();
         assertThat(alt.getType()).isEqualTo(BuildTool.Type.GRADLE);
     }
@@ -45,7 +45,7 @@ class WorkspaceContextTest {
     void mavenProjectWithKotlinDslFallsBackToGradle() throws Exception {
         touch("pom.xml");
         touch("build.gradle.kts");
-        BuildTool alt = WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.MAVEN);
+        BuildTool alt = WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.MAVEN, new io.konveyor.provider.buildtool.MavenSettingsContext());
         assertThat(alt).isNotNull();
         assertThat(alt.getType()).isEqualTo(BuildTool.Type.GRADLE);
     }
@@ -53,13 +53,13 @@ class WorkspaceContextTest {
     @Test
     void gradleOnlyProjectHasNoAlternative() throws Exception {
         touch("build.gradle");
-        assertThat(WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.GRADLE)).isNull();
+        assertThat(WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.GRADLE, new io.konveyor.provider.buildtool.MavenSettingsContext())).isNull();
     }
 
     @Test
     void mavenOnlyProjectHasNoAlternative() throws Exception {
         touch("pom.xml");
-        assertThat(WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.MAVEN)).isNull();
+        assertThat(WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.MAVEN, new io.konveyor.provider.buildtool.MavenSettingsContext())).isNull();
     }
 
     @Test
@@ -67,7 +67,7 @@ class WorkspaceContextTest {
         touch("pom.xml");
         touch("build.gradle");
         // binary analysis never falls back to a source build tool
-        assertThat(WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.BINARY)).isNull();
+        assertThat(WorkspaceContext.alternativeBuildTool(dir, BuildTool.Type.BINARY, new io.konveyor.provider.buildtool.MavenSettingsContext())).isNull();
     }
 
     // ── mavenIndexFileFrom (D3: kantra passes the install DIR, not the file) ──────────────────────

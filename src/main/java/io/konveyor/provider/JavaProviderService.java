@@ -72,22 +72,22 @@ public class JavaProviderService extends ProviderServiceGrpc.ProviderServiceImpl
         LOG.info("Init workspace id={} location={} mode={}", id, location, analysisMode);
 
         try {
-            // Apply proxy + Maven settings (custom cache dir, etc.) BEFORE any mvn:// download so they
-            // govern that download too (air-gapped / proxied / custom-cache environments).
-            configureProxy(request);
-            configureMavenSettings(request);
+            // Maven settings and proxy are per-workspace and applied to every Aether session this
+            // workspace creates, including the mvn:// download below.
+            MavenSettingsContext mavenSettings = configureMavenSettings(request);
             configureEncoding(request);
 
             Path mvnWorkDir = null;
             if (MavenArtifactDownloader.isMvnUri(location)) {
-                MavenArtifactDownloader downloader = new MavenArtifactDownloader();
+                MavenArtifactDownloader downloader = new MavenArtifactDownloader(mavenSettings);
                 mvnWorkDir = Path.of(System.getProperty("java.io.tmpdir"), "java-provider-mvn-" + id);
                 Path downloaded = downloader.download(location, mvnWorkDir);
                 location = downloaded.toString();
                 LOG.info("Downloaded mvn artifact to {}", location);
             }
 
-            WorkspaceContext ctx = new WorkspaceContext(id, location, analysisMode, request, contextLines);
+            WorkspaceContext ctx = new WorkspaceContext(id, location, analysisMode, request,
+                    contextLines, mavenSettings);
             if (mvnWorkDir != null) {
                 ctx.trackTempDir(mvnWorkDir);
             }
@@ -234,46 +234,6 @@ public class JavaProviderService extends ProviderServiceGrpc.ProviderServiceImpl
         responseObserver.onCompleted();
     }
 
-    private void configureProxy(Config config) {
-        if (!config.hasProxy()) return;
-        Proxy proxy = config.getProxy();
-
-        if (!proxy.getHTTPProxy().isEmpty()) {
-            try {
-                URI uri = new URI(proxy.getHTTPProxy());
-                if (uri.getHost() != null) {
-                    System.setProperty("http.proxyHost", uri.getHost());
-                    System.setProperty("http.proxyPort",
-                            String.valueOf(uri.getPort() > 0 ? uri.getPort() : 80));
-                }
-            } catch (URISyntaxException e) {
-                LOG.warn("Invalid HTTP proxy URL: {}", proxy.getHTTPProxy());
-            }
-        }
-
-        if (!proxy.getHTTPSProxy().isEmpty()) {
-            try {
-                URI uri = new URI(proxy.getHTTPSProxy());
-                if (uri.getHost() != null) {
-                    System.setProperty("https.proxyHost", uri.getHost());
-                    System.setProperty("https.proxyPort",
-                            String.valueOf(uri.getPort() > 0 ? uri.getPort() : 443));
-                }
-            } catch (URISyntaxException e) {
-                LOG.warn("Invalid HTTPS proxy URL: {}", proxy.getHTTPSProxy());
-            }
-        }
-
-        if (!proxy.getNoProxy().isEmpty()) {
-            String nonProxyHosts = proxy.getNoProxy()
-                    .replace(",", "|")
-                    .replaceAll("\\s+", "");
-            System.setProperty("http.nonProxyHosts", nonProxyHosts);
-        }
-
-        LOG.info("Configured proxy settings");
-    }
-
     private void configureEncoding(Config config) {
         String encoding = WorkspaceContext.extractStringConfig(config, "encoding");
         if (encoding != null && codeSnipService != null) {
@@ -281,18 +241,19 @@ public class JavaProviderService extends ProviderServiceGrpc.ProviderServiceImpl
         }
     }
 
-    private void configureMavenSettings(Config config) throws IOException {
+    private MavenSettingsContext configureMavenSettings(Config config) throws IOException {
         String mavenCacheDir = WorkspaceContext.extractStringConfig(config, "mavenCacheDir");
         String mavenSettingsFile = WorkspaceContext.extractStringConfig(config, "mavenSettingsFile");
         String mavenCaFile = WorkspaceContext.extractStringConfig(config, "mavenCaFile");
         boolean mavenInsecure = WorkspaceContext.extractBoolConfig(config, "mavenInsecure");
 
         if (mavenCacheDir != null) {
-            System.setProperty("maven.repo.local", mavenCacheDir);
             LOG.info("Using custom Maven local repository: {}", mavenCacheDir);
         }
 
-        MavenSettingsContext.initialize(mavenSettingsFile, mavenCaFile, mavenInsecure, mavenCacheDir);
+        // The gRPC proxy config feeds the Aether proxy selector (per workspace); Gradle subprocesses
+        // get it through the generated global settings below, not through JVM system properties.
+        org.eclipse.aether.repository.Proxy aetherProxy = null;
         String httpProxy = null;
         String httpsProxy = null;
         String noProxy = null;
@@ -301,7 +262,25 @@ public class JavaProviderService extends ProviderServiceGrpc.ProviderServiceImpl
             httpProxy = proxy.getHTTPProxy().isEmpty() ? null : proxy.getHTTPProxy();
             httpsProxy = proxy.getHTTPSProxy().isEmpty() ? null : proxy.getHTTPSProxy();
             noProxy = proxy.getNoProxy().isEmpty() ? null : proxy.getNoProxy();
+            if (httpProxy != null || httpsProxy != null) {
+                String chosen = httpsProxy != null ? httpsProxy : httpProxy;
+                try {
+                    URI uri = new URI(chosen);
+                    if (uri.getHost() != null) {
+                        aetherProxy = new org.eclipse.aether.repository.Proxy(
+                                uri.getScheme() != null && uri.getScheme().startsWith("https") ? "https" : "http",
+                                uri.getHost(),
+                                uri.getPort() > 0 ? uri.getPort() : (httpsProxy != null ? 443 : 80),
+                                null);
+                    }
+                } catch (URISyntaxException e) {
+                    LOG.warn("Invalid proxy URL: {}", chosen);
+                }
+            }
         }
+
+        MavenSettingsContext context = MavenSettingsContext.initialize(
+                mavenSettingsFile, mavenCaFile, mavenInsecure, mavenCacheDir, aetherProxy);
 
         if (mavenCacheDir != null || httpProxy != null || httpsProxy != null) {
             try {
@@ -312,5 +291,6 @@ public class JavaProviderService extends ProviderServiceGrpc.ProviderServiceImpl
                 LOG.warn("Failed to generate Maven settings: {}", e.getMessage());
             }
         }
+        return context;
     }
 }

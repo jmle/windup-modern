@@ -33,12 +33,30 @@ class MavenSettingsContextTest {
 
     @AfterEach
     void tearDown() {
-        MavenSettingsContext.reset();
         System.clearProperty("maven.repo.local");
         System.clearProperty("maven.offline");
+        System.clearProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION);
+        resetProcessTlsState();
+    }
+
+    /**
+     * The TLS truststore/insecure flag are process-wide by design (they drive the JVM default SSL
+     * context); a second workspace requesting a different combination must fail Init. Tests that
+     * exercise TLS therefore funnel through a fresh JVM-visible state by running after this reset.
+     */
+    static void resetProcessTlsState() {
         System.clearProperty("javax.net.ssl.trustStore");
         System.clearProperty("javax.net.ssl.trustStorePassword");
-        System.clearProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION);
+        try {
+            java.lang.reflect.Field f = MavenSettingsContext.class.getDeclaredField("activeTrustStore");
+            f.setAccessible(true); f.set(null, null);
+            java.lang.reflect.Field g = MavenSettingsContext.class.getDeclaredField("activeInsecure");
+            g.setAccessible(true); g.setBoolean(null, false);
+            java.lang.reflect.Field h = MavenSettingsContext.class.getDeclaredField("insecureInitialized");
+            h.setAccessible(true); h.setBoolean(null, false);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ---------------------------------------------------------------- defaults
@@ -130,10 +148,12 @@ class MavenSettingsContextTest {
                 </settings>
                 """.formatted(customM2));
 
-        MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
+        MavenSettingsContext ctx = MavenSettingsContext.initialize(settingsFile.toString(), null, false, null);
 
-        assertThat(System.getProperty("maven.repo.local")).isEqualTo(customM2.toString());
-        assertThat(System.getProperty("maven.offline")).isEqualTo("true");
+        assertThat(ctx.getLocalRepoPath()).isEqualTo(customM2);
+        assertThat(ctx.isOffline()).isTrue();
+        assertThat(System.getProperty("maven.repo.local")).isNull();
+        assertThat(System.getProperty("maven.offline")).isNull();
     }
 
     // ---------------------------------------------------------------- failures
@@ -422,6 +442,7 @@ class MavenSettingsContextTest {
 
     @Test
     void testCaCertTrustStoreGeneration() throws Exception {
+        resetProcessTlsState();
         Path caFile = tempDir.resolve("ca.pem");
         Files.writeString(caFile, TEST_CERT);
         Path settingsFile = writeSettings("<settings/>");
@@ -442,6 +463,7 @@ class MavenSettingsContextTest {
 
     @Test
     void testEmptyCaCertFileIsTreatedAsNotConfigured() throws Exception {
+        resetProcessTlsState();
         // The addon always writes the creds path, leaving a zero-byte file when the identity has no
         // CA certificate. The Go provider skips it (size check); parity requires the same.
         Path empty = tempDir.resolve("empty-ca.pem");
@@ -455,6 +477,32 @@ class MavenSettingsContextTest {
     }
 
     @Test
+    void testSecondWorkspaceWithDifferentCaFails() throws Exception {
+        resetProcessTlsState();
+        Path first = tempDir.resolve("ca-first.pem");
+        Files.writeString(first, TEST_CERT);
+        MavenSettingsContext firstCtx = MavenSettingsContext.initialize(
+                writeSettings("<settings/>").toString(), first.toString(), false, null);
+        assertThat(firstCtx.getTrustStorePath()).isNotNull();
+
+        // A different (non-empty) CA file must not silently replace the first workspace's truststore.
+        // Reuse the same file content but write it to a distinct path: the truststore the context
+        // builds is a fresh temp file per initialize, so path (not content) is what must conflict.
+        Path second = tempDir.resolve("ca-second.pem");
+        Files.copy(first, second, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertThatThrownBy(() -> MavenSettingsContext.initialize(
+                writeSettings("<settings/>").toString(), second.toString(), false, null))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("different Maven TLS configuration");
+
+        // Insecure after a CA is likewise refused.
+        assertThatThrownBy(() -> MavenSettingsContext.initialize(
+                writeSettings("<settings/>").toString(), null, true, null))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("different Maven TLS configuration");
+    }
+
+    @Test
     void testMissingCaCertFileFailsWithClearMessage() {
         Path nonexistent = tempDir.resolve("nonexistent-ca.pem");
         assertThatThrownBy(() -> MavenSettingsContext.initialize(null, nonexistent.toString(), false, null))
@@ -464,6 +512,7 @@ class MavenSettingsContextTest {
 
     @Test
     void testInsecureTlsGradleEnv() throws Exception {
+        resetProcessTlsState();
         MavenSettingsContext ctx = MavenSettingsContext.initialize(
                 writeSettings("<settings/>").toString(), null, true, null);
         assertThat(ctx.isInsecure()).isTrue();
@@ -474,6 +523,19 @@ class MavenSettingsContextTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /** Settings with a local repository and offline=true, for tests that must not touch the network. */
+    MavenSettingsContext offlineContext(Path repo) throws IOException {
+        Path settings = Files.createTempFile("offline-settings-", ".xml");
+        Files.writeString(settings, """
+                <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+                  <localRepository>%s</localRepository>
+                  <offline>true</offline>
+                </settings>
+                """.formatted(repo));
+        settings.toFile().deleteOnExit();
+        return MavenSettingsContext.initialize(settings.toString(), null, false, null);
+    }
 
     private Path writeSettings(String xml) throws IOException {
         Path file = tempDir.resolve("settings-" + System.nanoTime() + ".xml");
@@ -511,6 +573,8 @@ class MavenSettingsContextTest {
         return new RemoteRepository.Builder(
                 "internal", "default", "https://repo.internal/maven2").build();
     }
+
+    static String certTextForTest() { return TEST_CERT; }
 
     private static final String TEST_CERT = """
             -----BEGIN CERTIFICATE-----

@@ -10,6 +10,7 @@ import io.konveyor.provider.buildtool.DependencyLabeler;
 import io.konveyor.provider.buildtool.DependencyResolver;
 import io.konveyor.provider.buildtool.GradleBuildTool;
 import io.konveyor.provider.buildtool.MavenBuildTool;
+import io.konveyor.provider.buildtool.MavenSettingsContext;
 import io.konveyor.provider.decompiler.ArchiveHandler;
 import io.konveyor.provider.decompiler.VineflowerDecompiler;
 import io.konveyor.provider.grpc.*;
@@ -46,6 +47,7 @@ public class WorkspaceContext {
     private final List<String> includedPaths;
     private static final Path DEFAULT_MAVEN_INDEX_PATH = Path.of("/usr/local/etc/maven-index.txt");
     private final DependencyLabeler labeler;
+    private final MavenSettingsContext mavenSettings;
     private BuildTool buildTool;
     private List<BuildTool.ResolvedDependency> resolvedDeps;
     private List<BuildTool.DagEntry> resolvedDag;
@@ -56,12 +58,26 @@ public class WorkspaceContext {
     private final List<Path> tempDirs = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public WorkspaceContext(long id, String location, String analysisMode, Config config, int contextLines) {
+        this(id, location, analysisMode, config, contextLines, new MavenSettingsContext());
+    }
+
+    /**
+     * The settings context is per-workspace: mirrors, credentials, local repository, offline flag and
+     * the Aether proxy all come from this instance, never from JVM-global state.
+     */
+    public WorkspaceContext(long id, String location, String analysisMode, Config config,
+                            int contextLines, MavenSettingsContext mavenSettings) {
         this.id = id;
         this.location = location;
         this.analysisMode = analysisMode;
         this.config = config;
         this.includedPaths = extractIncludedPaths(config);
         this.labeler = createLabeler(config);
+        this.mavenSettings = mavenSettings;
+    }
+
+    MavenSettingsContext getMavenSettings() {
+        return mavenSettings;
     }
 
     private static List<String> extractIncludedPaths(Config config) {
@@ -162,7 +178,7 @@ public class WorkspaceContext {
 
     private void resolveDependenciesBackground(Path root) {
         LOG.info("Starting background dependency resolution for workspace {}", id);
-        buildTool = BuildToolDetector.detect(root, resolveMavenIndexPath());
+        buildTool = BuildToolDetector.detect(root, resolveMavenIndexPath(), mavenSettings);
         try {
             Path buildFile = detectBuildFile(root);
             DependencyCache cache = buildFile != null ? new DependencyCache(buildFile) : null;
@@ -179,7 +195,7 @@ public class WorkspaceContext {
                 // the other before degrading to static parsing. See testing/BASELINE_COMPARISONS.md
                 // (petclinic: Gradle resolution failed on a missing Java-17 toolchain; Maven would work).
                 if (resolvedDeps.isEmpty()) {
-                    BuildTool alt = alternativeBuildTool(root, buildTool.getType());
+                    BuildTool alt = alternativeBuildTool(root, buildTool.getType(), mavenSettings);
                     if (alt != null) {
                         LOG.info("{} resolved 0 dependencies; falling back to {} for workspace {}",
                                 buildTool.getType(), alt.getType(), id);
@@ -229,13 +245,14 @@ public class WorkspaceContext {
      * present (a project can ship both pom.xml and build.gradle). Returns {@code null} when there is no
      * alternative (binary input, or only one build system present).
      */
-    static BuildTool alternativeBuildTool(Path root, BuildTool.Type detected) {
+    static BuildTool alternativeBuildTool(Path root, BuildTool.Type detected,
+                                           MavenSettingsContext mavenSettings) {
         if (detected == BuildTool.Type.GRADLE && Files.exists(root.resolve("pom.xml"))) {
-            return new MavenBuildTool();
+            return new MavenBuildTool(mavenSettings);
         }
         if (detected == BuildTool.Type.MAVEN
                 && (Files.exists(root.resolve("build.gradle")) || Files.exists(root.resolve("build.gradle.kts")))) {
-            return new GradleBuildTool();
+            return new GradleBuildTool(mavenSettings);
         }
         return null;
     }
@@ -336,7 +353,7 @@ public class WorkspaceContext {
     }
 
     private void resolveDependencySources(Path projectDir) {
-        DependencyResolver resolver = new DependencyResolver();
+        DependencyResolver resolver = new DependencyResolver(new VineflowerDecompiler(), mavenSettings);
 
         // Place work dir outside the source tree so the engine's file-discovery rules
         // don't pick up decompiled dependency sources as application files

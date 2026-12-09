@@ -63,7 +63,6 @@ class MavenAuthParityTest {
         if (server != null) {
             server.stop(0);
         }
-        MavenSettingsContext.reset();
         System.clearProperty(DefaultSecDispatcher.SYSTEM_PROPERTY_SEC_LOCATION);
         System.clearProperty("maven.repo.local");
         System.clearProperty("maven.offline");
@@ -71,11 +70,11 @@ class MavenAuthParityTest {
 
     @Test
     void artifactDownloadUsesMirrorAndEncryptedCredentials() throws Exception {
-        MavenSettingsContext.initialize(
+        MavenSettingsContext context = MavenSettingsContext.initialize(
                 settingsWithEncryptedPassword().toString(), null, false,
                 tempDir.resolve("m2").toString());
 
-        Path downloaded = new MavenArtifactDownloader()
+        Path downloaded = new MavenArtifactDownloader(context)
                 .download("mvn://" + GROUP_ID + ":" + ARTIFACT_ID + ":" + VERSION,
                         tempDir.resolve("download"));
 
@@ -86,7 +85,7 @@ class MavenAuthParityTest {
 
     @Test
     void buildToolResolvesDependencyThroughMirrorWithEncryptedCredentials() throws Exception {
-        MavenSettingsContext.initialize(
+        MavenSettingsContext context = MavenSettingsContext.initialize(
                 settingsWithEncryptedPassword().toString(), null, false,
                 tempDir.resolve("m2").toString());
 
@@ -108,7 +107,8 @@ class MavenAuthParityTest {
                 </project>
                 """.formatted(GROUP_ID, ARTIFACT_ID, VERSION));
 
-        List<BuildTool.ResolvedDependency> dependencies = new MavenBuildTool().getDependencies(project);
+        List<BuildTool.ResolvedDependency> dependencies =
+                new MavenBuildTool(context).getDependencies(project);
 
         assertThat(dependencies)
                 .anyMatch(dep -> GROUP_ID.equals(dep.groupId())
