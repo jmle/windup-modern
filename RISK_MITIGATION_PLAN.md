@@ -225,7 +225,9 @@ Status: **done 2026-12-09** (commit 094c20e).
    mirrors; each must resolve only its own artifact and record its own cache dir. Assert no
    `System.setProperty` remains in `buildtool/` or `JavaProviderService`.
 
-**What was done (2026-12-09, commit 094c20e).**
+**What was done (2026-12-09, commit 094c20e; CI on the ecosystem repo: Gradle Tests green,
+Unit Tests green on retry — the first run hit Maven Central 429 rate limiting, same flake class as
+the earlier os-maven-plugin one).**
 - `MavenSettingsContext` is per-workspace: `initialize(...)` is a plain factory (no `INSTANCE`, no
   `getInstance()`, no `reset()`), and every consumer takes it by constructor — `MavenBuildTool`,
   `DependencyResolver`, `MavenArtifactDownloader`, `GradleBuildTool`, `BuildToolDetector.detect(...)`.
