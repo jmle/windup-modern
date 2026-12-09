@@ -198,6 +198,8 @@ request/limit pair once full-mode heap is measured (W8 corpus).
 
 ## W5 — Process-global mutable state (R9, Medium)
 
+Status: **done 2026-12-09** (commit 094c20e).
+
 **Provenance.** `MavenSettingsContext.java:56` `private static volatile MavenSettingsContext INSTANCE`, replaced on every `Init` (`:234`). `JavaProviderService.configureProxy` and `configureMavenSettings` call `System.setProperty` for `http(s).proxy*`, `maven.repo.local`, `maven.offline`, `javax.net.ssl.trustStore`. `MavenSettingsContext.configureInsecureTls` sets the JVM-wide default `SSLSocketFactory` and `HostnameVerifier`. `src/test/java/io/konveyor/provider/WorkspaceConcurrencyTest.java` already runs multiple workspaces concurrently in one process, so cross-workspace leakage is reachable.
 
 **Change.**
@@ -223,6 +225,24 @@ request/limit pair once full-mode heap is measured (W8 corpus).
    mirrors; each must resolve only its own artifact and record its own cache dir. Assert no
    `System.setProperty` remains in `buildtool/` or `JavaProviderService`.
 
+**What was done (2026-12-09, commit 094c20e).**
+- `MavenSettingsContext` is per-workspace: `initialize(...)` is a plain factory (no `INSTANCE`, no
+  `getInstance()`, no `reset()`), and every consumer takes it by constructor — `MavenBuildTool`,
+  `DependencyResolver`, `MavenArtifactDownloader`, `GradleBuildTool`, `BuildToolDetector.detect(...)`.
+  `WorkspaceContext` owns the instance; `JavaProviderService.init` builds it from the gRPC config and
+  passes it to the `mvn://` downloader before constructing the workspace.
+- No per-workspace `System.setProperty` remains in `buildtool/` or `JavaProviderService` (verified by
+  grep): `maven.repo.local`/`maven.offline` became `getLocalRepoPath()`/`isOffline()` on the context;
+  the `http(s).proxy*` JVM properties are gone — the gRPC proxy feeds the per-workspace Aether
+  `DefaultProxySelector`, and Gradle subprocesses get proxy/CA through `getGradleEnvironment()` and the
+  generated global settings (subprocess-only, unchanged).
+- TLS stays process-wide by design, now explicit: `initializeTls` installs the truststore/insecure mode
+  once and fails a later workspace asking for a *different* CA bundle or the opposite insecure flag
+  ("refusing to change TLS underneath it"). Enabling insecure when nothing was configured is allowed,
+  matching one-identity-per-process reality. Documented in the class javadoc.
+- Tests: new `WorkspaceMavenSettingsIsolationTest` (two concurrent workspaces, own mirrors and local
+  repos, each resolves only through its own) and `testSecondWorkspaceWithDifferentCaFails` (TLS
+  contract). Existing suites moved to constructor injection; 302 tests, 0 failures.
 
 ---
 
