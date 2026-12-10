@@ -279,6 +279,8 @@ kantra's native-mode config test asserts `strictAssets: true`. Full suite: 309 t
 
 ## W7 — Binary input paths after removing the `/tmp` fallback (R10, Medium)
 
+Status: **done 2026-12-10.**
+
 **Provenance.** Commit `c4e245a` changed `WorkspaceContext.indexArchive` to throw if `dirname(binary)/java-project` can't be created, instead of decompiling into `/tmp` (where the builtin provider can't see it). Verified only on the hub path (`/shared/bin`, writable).
 
 **Change.** Verify, don't redesign:
@@ -287,6 +289,23 @@ kantra's native-mode config test asserts `strictAssets: true`. Full suite: 309 t
 3. `mvn://` input in the hub (`@/shared/bin` destination) and in kantra.
 
 **Acceptance.** Recorded results for all three cases in `testing/BASELINE_COMPARISONS.md`. Builtin rules fire on decompiled `web.xml` (e.g. `javax-to-jakarta-servlet-00130` for acmeair) in each successful case.
+
+**What was done** (full table in `testing/BASELINE_COMPARISONS.md` § W7):
+- **1 (kantra container, WAR): pass.** `javax-to-jakarta-servlet-00130` + `windup-discover-web-configuration`
+  fired on the decompiled `web.xml` under `/opt/input/source/java-project/`; kantra's input-parent
+  volume is writable from the provider container as coded.
+- **2 (containerless, read-only binary dir): fails with the intended clear Init error**
+  ("cannot decompile binary …: cannot create directory …/java-project"). Left as fail-fast: the Go
+  provider has the same constraint (`binary_resolver.ResolveSources` writes into `filepath.Dir(location)`
+  with no fallback), so a native-only copy would create a parity gap; a kantra-level copy for both
+  providers is upstream kantra work. Writable-dir control case passes with identical incidents.
+- **3 (hub `mvn://` with `@/shared/bin`): pass.** derby 10.14.2.0 downloaded, decompiled
+  (249 039 symbols), builtin `discover-java-files` (`builtin.file`) fired 1438× on
+  `/shared/bin/java-project` files. kantra rejects `mvn://` input at validation (`os.Stat`) for the
+  Go flow too — pre-existing upstream behavior, out of scope.
+- Side finding: the same derby run OOM'd on the pre-W4 image (default ~512 Mi heap) and passed on
+  the W4-sized image — live confirmation of W4's `MaxRAMPercentage=75` being required for large
+  binary artifacts.
 
 ---
 

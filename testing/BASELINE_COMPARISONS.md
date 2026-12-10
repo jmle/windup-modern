@@ -231,6 +231,36 @@ java -cp java-provider.jar io.konveyor.provider.ProviderRepl <app-or-archive>
 python3 testing/koncur_triage.py <test> --allow-known
 ```
 
+### W7 — binary input paths without the `/tmp` fallback (2026-12-10)
+
+After `c4e245a` removed the `/tmp` decompile fallback, `dirname(binary)/java-project` must be
+writable or `Init` fails. Cases verified (provider image `localhost/java-native-provider:w7`,
+W5+W6 code, decompiler bundled in the fat jar):
+
+| Case | Path | Result |
+|---|---|---|
+| 1. kantra container, WAR | `--run-local=false --java-provider=native`, WAR mounted through kantra's `%s:%s:z` input-parent volume | **Pass.** Init indexed 17 dependency JARs (890 symbols); builtin rules fired on the decompiled `web.xml` at `/opt/input/source/java-project/src/main/webapp/WEB-INF/web.xml`: `javax-to-jakarta-servlet-00130` (line 47) and `windup-discover-web-configuration` (line 6); 97 incidents total. |
+| 2a. kantra containerless, WAR in **read-only** dir | `--run-local=true`, `chmod 555` on the binary's parent | **Fails with the intended clear Init error**: `cannot decompile binary /…/acmeair-webapp-1.0-SNAPSHOT.war: cannot create directory /…/ro/java-project`. Not silent; names the binary and the directory. |
+| 2b. kantra containerless, writable dir | same, writable parent | **Pass.** Same builtin `web.xml` incidents as case 1 (97 total), `java-project` created beside the WAR. |
+| 3a. hub, `mvn://` app with `@/shared/bin` | app `binary: mvn://org.apache.derby:derby:10.14.2.0:jar`, analyzer addon appends `@/shared/bin` (writable emptyDir) | **Pass.** Artifact downloaded, decompiled (249 039 symbols), builtin location `/shared/bin/java-project` honored. Builtin evidence: `builtin.file` rule `discover-java-files` fired 1438× on `java-project` files (first task run, id 28, state Succeeded). |
+| 3b. kantra, `mvn://` input | n/a | **Rejected at kantra input validation** (`os.Stat` on the input path) for both Go and native flows — pre-existing upstream kantra behavior, not a native-provider path. Not fixed here; recorded as out of scope. |
+
+Decision on case 2a: left as fail-fast. The Go provider has the same constraint
+(`binary_resolver.ResolveSources` writes `java-project` into `filepath.Dir(location)` with no
+fallback), so kantra copying the binary to a temp workdir for the native flow only would create a
+parity gap rather than fix one. A kantra-level copy (both providers) would be upstream kantra work.
+
+Note (case 3a, image sizing): the same `mvn://` derby run OOM'd (`java.lang.OutOfMemoryError:
+Java heap space` mid-decompile, task 27) on the **pre-W4 image** (`authfix2`: no
+`JAVA_TOOL_OPTIONS`, default ~512 Mi heap), and passed on the W4-sized image
+(`-XX:MaxRAMPercentage=75` → ~1.9 Gi heap under the 2.5 Gi task limit). Not a W7 regression — a
+live confirmation of W4's JVM sizing being required for large binary artifacts.
+
+Repro (cases 1–2b): acmeair WAR from `koncur/tests/acmeair-webapp`, kantra linux/бізdarwin binaries
+built from `feature-java-native-provider`, containerless run inside
+`registry.access.redhat.com/ubi9/openjdk-17` with `KANTRA_DIR` populated from the runner image
+(rulesets, static-report, maven.default.index).
+
 ## History
 - **2026-11-03** — created. Documents the 2026-10-30 real-world runs (spring-petclinic,
   camunda WAR) and the koncur differential status snapshot; notes the Gradle Kotlin-DSL / build-file
