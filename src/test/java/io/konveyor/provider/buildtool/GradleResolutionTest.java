@@ -58,6 +58,26 @@ class GradleResolutionTest {
         assertThat(dep(deps, "failureaccess").get().indirect()).isTrue();
     }
 
+    @Test
+    void resolvesRuntimeOnlyDependencies() throws Exception {
+        // W8 oracle: runtimeOnly deps are absent from the compileClasspath tree but must be
+        // reported (Go parity: the Go provider resolves compile + runtime classpaths).
+        Files.writeString(dir.resolve("build.gradle"), """
+                plugins { id 'java' }
+                repositories { mavenCentral() }
+                dependencies {
+                    implementation 'org.slf4j:slf4j-api:2.0.13'
+                    runtimeOnly 'ch.qos.logback:logback-classic:1.4.14'
+                }
+                """);
+
+        List<BuildTool.ResolvedDependency> deps = new GradleBuildTool().getDependencies(dir);
+
+        assertThat(dep(deps, "slf4j-api")).isPresent();
+        assertThat(dep(deps, "logback-classic")).isPresent();
+        assertThat(dep(deps, "logback-classic").get().indirect()).isFalse();
+    }
+
     private static Optional<BuildTool.ResolvedDependency> dep(
             List<BuildTool.ResolvedDependency> deps, String artifactId) {
         return deps.stream().filter(d -> artifactId.equals(d.artifactId())).findFirst();

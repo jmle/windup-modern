@@ -139,8 +139,8 @@ jobs:
         uses: s4u/maven-settings-action@v4.0.0
         with:
           githubServer: false
-          repositories: '[{"id": "tackle-testapp-public", "name": "Local tackle-testapp repo", "url": "http://${{ env.NETWORK_GATEWAY }}:8085"}]'
-          mirrors: '[{"id": "maven-default-http-blocker", "name": "disable http block", "mirrorOf": "tackle-testapp-public", "url": "http://${{ env.NETWORK_GATEWAY }}:8085", "blocked": false}]'
+          repositories: '[{"id": "tackle-testapp-public", "name": "Local tackle-testapp repo", "url": "http://${{ env.NETWORK_GATEWAY }}:8085"}, {"id": "demo-config", "name": "tomcat-legacy mirror", "url": "http://${{ env.NETWORK_GATEWAY }}:8085"}]'
+          mirrors: '[{"id": "maven-default-http-blocker", "name": "disable http block", "mirrorOf": "tackle-testapp-public,demo-config", "url": "http://${{ env.NETWORK_GATEWAY }}:8085", "blocked": false}]' 
           path: ${{ runner.temp }}/settings.xml
 
       - name: Create target config

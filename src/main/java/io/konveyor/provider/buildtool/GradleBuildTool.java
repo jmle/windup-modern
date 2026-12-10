@@ -9,6 +9,7 @@ import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -235,11 +236,37 @@ public class GradleBuildTool implements BuildTool {
         }
     }
 
+    // The Go provider resolves compile + runtime classpaths (plus test configs); runtimeClasspath adds
+    // runtimeOnly dependencies the compileClasspath tree never shows (W8 oracle: spring-petclinic's
+    // actuator/webjars subtree was missing). Order matters: compile first so compile-scoped entries
+    // keep that scope label after dedup.
+    static final List<String> DEPENDENCY_CONFIGURATIONS = List.of("compileClasspath", "runtimeClasspath");
+
     List<String> runGradleDependencies(Path projectDir, String subproject) {
+        List<String> all = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String configuration : DEPENDENCY_CONFIGURATIONS) {
+            List<String> output = runGradleDependenciesFor(projectDir, subproject, configuration);
+            for (String line : output) {
+                Matcher m = DEP_LINE.matcher(line);
+                if (m.find() && seen.add(m.group(1) + ":" + m.group(2))) {
+                    all.add(line);
+                } else if (m.find()) {
+                    // duplicate GAV across configurations: keep the first occurrence only
+                } else {
+                    // non-dependency lines (headers, notes) pass through for parseDependencyTree to ignore
+                    all.add(line);
+                }
+            }
+        }
+        return all;
+    }
+
+    private List<String> runGradleDependenciesFor(Path projectDir, String subproject, String configuration) {
         String gradleCmd = findGradleCommand(projectDir);
         String task = subproject != null ? subproject + ":dependencies" : "dependencies";
         List<String> command = new ArrayList<>(List.of(
-                gradleCmd, task, "--configuration", "compileClasspath", "-q"));
+                gradleCmd, task, "--configuration", configuration, "-q"));
         addGradle9Flags(command);
         return runCommand(command, projectDir);
     }

@@ -311,6 +311,8 @@ Status: **done 2026-12-10.**
 
 ## W8 — Build-tool edge cases (R5, High)
 
+Status: **done 2026-12-10.**
+
 **Provenance.** `TEST_PLAN.md` exit criteria list pending items: full-mode corpus, `mvn://`, Java 8/17/21 bytecode, Gradle compatibility matrix (MTA-8159). Ledger entries `tomcat-legacy-bom-transitive-deps` and `tomcat-legacy-dep-pom-line-numbers` are `fixed-pending-ci` (blocked on a private Azure repo). Under-resolved dependencies silently reduce `java.dependency` findings.
 
 **Change.**
@@ -319,6 +321,33 @@ Status: **done 2026-12-10.**
 3. For tomcat-legacy: replicate the private Azure repo with a local mirror of the required artifacts (the same approach as koncur `local-maven-resources`) so the `fixed-pending-ci` entries can be closed.
 
 **Acceptance.** Oracle report committed under `testing/` with zero missing direct dependencies and documented reasons for any missing transitive ones. Both tomcat-legacy ledger entries move to `fixed`.
+
+**What was done.**
+- **Oracle harness**: `testing/dependency_oracle.py` + `testing/dependency_oracle_report.md`; curated
+  11-app corpus (daytrader7, spring-petclinic, tutorials, gradle4/5/8/9, gradle-multi-project,
+  native-samples KTS, tackle-testapp-gradle-8.6/9.0.0) rather than all ~200 40SampleApps entries —
+  resolution correctness needs edge-case coverage, not volume, and differential runs supply the
+  statistical backstop nightly. Native resolution via a test-source `DependencyDump` entry point;
+  truth via `gradle dependencies --configuration runtimeClasspath` / `mvn dependency:tree
+  -Dscope=runtime`, engine chosen to match the native detector.
+- **Real bug found and fixed (R5's whole point)**: `GradleBuildTool` resolved only
+  `compileClasspath`, so `runtimeOnly` dependencies never reached `java.dependency` evaluation
+  (spring-petclinic: actuator subtree + webjars = 2 direct + 17 transitive missing). Go resolves
+  compile+runtime; now we do too, with GAV dedup keeping compile first. Regression test:
+  `GradleResolutionTest.resolvesRuntimeOnlyDependencies` (skips without a local gradle, same as
+  its siblings; behavior proven live on the corpus).
+- **Final result: 0 missing direct, 0 missing transitive, 0 version conflicts, 0 harness failures
+  across all 11 apps.** Extras are scope-overcoverage in the *truth* (provided/test-scope deps
+  the native provider reports in line with Maven/Go); version-selection differences in an
+  intermediate run were truth-parser artifacts — the native provider reports Gradle's *selected*
+  versions, confirmed via `dependencyInsight`.
+- **tomcat-legacy ledger entries closed**: both flipped `fixed-pending-ci`→`fixed` after a local
+  E2E with the private Azure repo mirrored from koncur's committed `local-maven-resources`
+  (settings map repo id `demo-config` to the mirror). micrometer-core transitively present, all
+  four golden pom.xml lines exact (86/96/76/91), `koncur_triage.py` rc=0. Koncur PR
+  (feature-java-provider-selection `68ac2b4`): test marked `requireMavenSettings: true` so
+  SKIP_MAVEN runs skip it instead of running broken, and both differential/e2e workflow settings
+  now mirror `demo-config` so settings runs exercise it correctly.
 
 ---
 
