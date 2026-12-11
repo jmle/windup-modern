@@ -59,7 +59,7 @@ jobs:
           exit 1
 
       - name: Build Java provider image
-        run: podman build -f Dockerfile.kantra -t localhost/java-provider:test .
+        run: podman build -f Dockerfile.kantra --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) -t localhost/java-provider:test .
 
       - name: Extract rulesets (for java-provider scoping)
         # Best-effort: pull the bundled rulesets from the kantra image so the triage can scope to

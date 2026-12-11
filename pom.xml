@@ -12,6 +12,8 @@
     <description>Konveyor-compatible Java analysis provider over gRPC</description>
 
     <properties>
+        <!-- populated by git-commit-id-maven-plugin; fallback when building outside a git tree -->
+        <git.commit.id.abbrev>unknown</git.commit.id.abbrev>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
@@ -264,6 +266,11 @@
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>io.konveyor.provider.JavaProviderMain</mainClass>
+                                    <manifestEntries>
+                                        <Implementation-Title>konveyor java-analyzer-provider</Implementation-Title>
+                                        <Implementation-Version>${project.version} (commit ${git.commit.id.abbrev})</Implementation-Version>
+                                        <Implementation-Vendor>Konveyor</Implementation-Vendor>
+                                    </manifestEntries>
                                 </transformer>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>

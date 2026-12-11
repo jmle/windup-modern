@@ -73,6 +73,55 @@ kantra set:
 | `depOpenSourceLabelsFile` | Open-source label patterns for dependency classification |
 | `strictAssets` | When `true`, a configured `mavenIndexPath` or `depOpenSourceLabelsFile` that is missing, unreadable or empty **fails Init** instead of degrading silently. The operator's `javanative` Extension CR and kantra's `--java-provider=native` set it to `true`; with it unset (default) the provider logs a WARN naming the file and the consequence and continues |
 
+## Provider identity
+
+Every provider log starts with a line identifying the build:
+
+```
+[main] INFO io.konveyor.provider.JavaProviderMain - Java provider: konveyor java-analyzer-provider version: 1.0.0-SNAPSHOT (commit 87b5312)
+```
+
+The version comes from the jar manifest (`Implementation-Title`/`Implementation-Version`). Container
+builds stamp the commit through the `GIT_COMMIT` build arg (`--build-arg GIT_COMMIT=$(git rev-parse
+--short HEAD)`); builds without it fall back to `commit unknown` gracefully.
+
+## Rollback runbook
+
+To switch a Tackle hub deployment back to the JDTLS Java provider:
+
+1. On the Tackle CR, set `spec.feature_java_native_provider: false`:
+   `kubectl patch tackle tackle -n konveyor-tackle --type merge -p '{"spec":{"feature_java_native_provider":false}}'`
+2. The operator reconciles and **deletes the `javanative` Extension CR** (takes well under a
+   minute; verify with `kubectl get extension -n konveyor-tackle` — `javanative` disappears from
+   the list; `java` remains and serves all Java analysis).
+3. New analyses submitted after this point select `java` (JDTLS). Tasks submitted while the feature
+   was on that have **not started yet** keep `extensions: ["javanative"]` in their task record,
+   and when the hub dispatches them they fail immediately with
+   `Extension: 'javanative' not-found` on the task record — clear, correct, and safe. Cancel and
+   resubmit such a task; re-submission re-selects providers and picks `java`. (All of steps 1–3
+   executed on a live minikube cluster, 2026-12-11.)
+4. **Analyses produced before the rollback stay readable** — issues/insights are rows in the hub
+   database tied to the analysis, not to the running provider; only the provider logs referenced
+   in the task attachments go away with the pod. Verified on a live cluster (minikube): analysis
+   `insights` endpoints keep serving after the Extension CR is deleted.
+5. To re-enable: set the flag back to `true`; the operator recreates the `javanative` Extension CR
+   from its template.
+
+## Expected result changes vs JDTLS
+
+Moving an application from the JDTLS provider to this one changes reported results in ways that
+are not regressions — the two engines match rules at different strictness. Numbers below are
+measured (koncur differential, 2026-12):
+
+| Change | Direction | Example |
+|---|---|---|
+| `ANNOTATION`-located matches in source-only mode | up | seam-booking: 158 → 436 incidents (JDTLS misses some annotations in this mode) |
+| False-positive type matches on `ANNOTATION` rules | down | daytrader `ee-to-quarkus-00020`: 49 → 36 |
+| Decompiled (binary) line numbers | differ | decompiler output differs from JDTLS's; the differential gate compares decompiled incidents by count per file, not line |
+| Gradle `runtimeOnly` dependencies (since the W8 fix) | up | previously missing from `java.dependency` evaluation |
+
+See `testing/koncur-parity-ledger.yaml` for the tracked, explained instances.
+
 ## Repository docs
 
 | Doc | Purpose |

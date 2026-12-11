@@ -3,11 +3,13 @@ FROM registry.access.redhat.com/ubi9/openjdk-17:latest AS builder
 USER 0
 WORKDIR /build
 
+ARG GIT_COMMIT=unknown
+
 COPY pom.xml .
 RUN mvn dependency:go-offline -q || true
 
 COPY src/ src/
-RUN mvn package -DskipTests -q
+RUN mvn package -DskipTests -q -Dgit.commit.id.abbrev=${GIT_COMMIT}
 
 FROM registry.access.redhat.com/ubi9/ubi AS index-download
 RUN dnf install -y wget unzip --setopt=install_weak_deps=False && dnf clean all
@@ -44,7 +46,7 @@ COPY --from=builder /build/target/java-analyzer-provider-1.0.0-SNAPSHOT.jar /usr
 
 # Wrapper script so kantra can invoke it as java-external-provider --port N --name java
 # Our JavaProviderMain silently ignores flags it doesn't handle (--name, --log-level, --socket, etc.)
-RUN printf '#!/bin/sh\nexec java -XX:+UseZGC -XX:+ZGenerational -jar /usr/local/bin/java-provider.jar "$@"\n' \
+RUN printf '#!/bin/sh\nexec java -XX:+UseZGC -jar /usr/local/bin/java-provider.jar "$@"\n' \
     > /usr/local/bin/java-external-provider && \
     chmod +x /usr/local/bin/java-external-provider
 

@@ -66,7 +66,7 @@ jobs:
           exit 1
 
       - name: Build Java provider image
-        run: podman build -f Dockerfile.kantra -t localhost/java-provider:test .
+        run: podman build -f Dockerfile.kantra --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) -t localhost/java-provider:test .
 
       - name: Add local bin to PATH
         run: |

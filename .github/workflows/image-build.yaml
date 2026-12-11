@@ -21,6 +21,10 @@ jobs:
       image_name: "java-native-provider"
       containerfile: "./Dockerfile.kantra"
       architectures: '[ "amd64", "arm64" ]'
+      # stamps the jar manifest Implementation-Version with the built commit (W9 identity)
+      extra-args: |
+        --build-arg
+        GIT_COMMIT=${{ github.sha }}
     secrets:
       registry_username: ${{ secrets.QUAY_PUBLISH_ROBOT }}
       registry_password: ${{ secrets.QUAY_PUBLISH_TOKEN }}

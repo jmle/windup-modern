@@ -353,6 +353,8 @@ Status: **done 2026-12-10.**
 
 ## W9 — Observability and rollback (R7, R8, Medium)
 
+Status: **done 2026-12-11** (cluster rollback verification below).
+
 **Provenance.** Which provider produced an analysis is only discoverable from task `extensions` plus attached logs/`pod.yaml`. Rules bind to provider name `java`, so incidents carry no provider identity. Switching provider changes incident sets and line numbers (ledger `go-wrong` entries; `LOCATION_DIFFERENCES.md`).
 
 **Change.**
@@ -362,6 +364,29 @@ Status: **done 2026-12-10.**
 4. Write a short "expected result changes" note in `README.md` for users moving from JDTLS: annotation matches in source-only mode increase (seam-booking: 158 → 436 incidents), false-positive type matches on `ANNOTATION`-located rules decrease (daytrader `ee-to-quarkus-00020`: 49 → 36), decompiled line numbers differ.
 
 **Acceptance.** Startup log line present in a hub task's `javanative.log`. Rollback steps executed on the cluster with results recorded in the runbook.
+
+**What was done.**
+- **Identity**: jar manifest carries `Implementation-Title`/`Implementation-Version`/`-Vendor` via the
+  shade plugin (`${project.version} (commit ${git.commit.id.abbrev})`). The commit comes from the
+  `GIT_COMMIT` build arg (differential/e2e workflows pass `$(git rev-parse --short HEAD)`; the
+  reusable image-build workflow passes `github.sha` through release-tools' `extra-args`); builds
+  without it print `(commit unknown)`. `JavaProviderMain` logs
+  `Java provider: <title> version: <version>` at INFO on startup — verified in the container image.
+  A jgit-based plugin was tried and dropped: it silently yields `unknown` on this filesystem
+  (virtiofs/jgit incompatibility), and the build-arg route is deterministic everywhere.
+- **Capabilities RPC**: left at the log line, per plan's condition — the RPC carries only
+  `name` + `templateContext` (provider/internal/grpc/library.proto), analyzer-lsp's
+  `grpcProvider.Capabilities()` forwards names only, and the addon consumes no identity from it.
+- **Rollback runbook + expected-changes note** in README (sections "Rollback runbook" and
+  "Expected result changes vs JDTLS"; all figures verified against the ledger/plan records).
+  Rollback executed live on minikube: flag off → operator deleted the `javanative` Extension CR
+  (~15 s); a task submitted *while the flag was on* but not yet started failed on dispatch with
+  `Extension: 'javanative' not-found`; a task submitted *after* the flip ran with `provider=java`
+  (JDTLS); pre-rollback analyses (insights endpoints) stayed readable throughout.
+- **Side fix (real, caught by W9's own image build)**: the re-pulled ubi9/openjdk-17-runtime base
+  (17.0.21.1, 2026-12-02) rejects `-XX:+ZGenerational` — both Dockerfiles would have produced
+  non-starting images on the next official build. Dropped the flag, kept `-XX:+UseZGC`, verified
+  the JVM starts in the rebuilt image.
 
 ---
 

@@ -37,6 +37,8 @@ public class JavaProviderMain {
             System.exit(1);
         }
 
+        logProviderIdentity();
+
         JavaProviderService providerService = new JavaProviderService(contextLines);
         CodeSnipService codeSnipService = new CodeSnipService(contextLines);
         providerService.setCodeSnipService(codeSnipService);
@@ -58,5 +60,24 @@ public class JavaProviderMain {
         }));
 
         server.awaitTermination();
+    }
+
+    /**
+     * W9 observability: an analysis report says nothing about which Java provider produced it —
+     * rules bind to provider name "java", so the only provider identity lives in the task's
+     * attached provider log. This line is what support greps for.
+     */
+    private static void logProviderIdentity() {
+        String version = "unknown";
+        String title = "konveyor java-analyzer-provider";
+        try {
+            var pkg = JavaProviderMain.class.getPackage();
+            if (pkg != null) {
+                if (pkg.getImplementationVersion() != null) version = pkg.getImplementationVersion();
+                if (pkg.getImplementationTitle() != null) title = pkg.getImplementationTitle();
+            }
+        } catch (Exception ignored) {
+        }
+        LOG.info("Java provider: {} version: {}", title, version);
     }
 }
