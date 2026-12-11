@@ -430,6 +430,9 @@ Status: **done 2026-12-11.**
 
 ## W11 — Downstream build and ownership (R12, Medium→High)
 
+Status: **deferred 2026-12-11 — user decision: the downstream build method is TBD.** Not started;
+revisit when the downstream build method (PNC vs Konflux, migtools fork, etc.) is chosen.
+
 **Provenance.** No `konflux.Dockerfile` in this repo; `gh api repos/migtools/java-analyzer-provider` → 404. Every other MTA component has a `migtools/mta-*` fork and a Konflux build (see `~/Dev/redhat/konveyor-repo-map.md`).
 
 **Change.** Not code-only; produce a proposal document, not an implementation:
