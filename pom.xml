@@ -221,6 +221,9 @@
                 <version>${surefire-plugin.version}</version>
                 <configuration>
                     <argLine>-Xms256m -Xmx1024m</argLine>
+                    <!-- One JVM per test class: the InsecureTlsE2E* classes need process-wide TLS
+                         state isolated per case (W10), and per-class forking is safe suite-wide. -->
+                    <reuseForks>false</reuseForks>
                 </configuration>
             </plugin>
             <plugin>

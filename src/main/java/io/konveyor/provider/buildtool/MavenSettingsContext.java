@@ -24,6 +24,7 @@ import org.apache.maven.settings.io.DefaultSettingsWriter;
 import org.apache.maven.settings.validation.DefaultSettingsValidator;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.eclipse.aether.repository.Authentication;
+import org.eclipse.aether.repository.AuthenticationContext;
 import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.util.repository.AuthenticationBuilder;
 import org.eclipse.aether.util.repository.DefaultAuthenticationSelector;
@@ -100,10 +101,12 @@ public class MavenSettingsContext {
     private final Path trustStorePath;
     private final boolean insecure;
 
+    private final SSLContext sslContext;
+
     /** No settings configured: Maven Central, no credentials, default local repository. */
     public MavenSettingsContext() {
         this(null, new DefaultMirrorSelector(), new DefaultAuthenticationSelector(),
-                new DefaultProxySelector(), Collections.emptyList(), null, false, null, false);
+                new DefaultProxySelector(), Collections.emptyList(), null, false, null, false, null);
     }
 
     private MavenSettingsContext(Settings settings,
@@ -114,7 +117,8 @@ public class MavenSettingsContext {
                                  Path trustStorePath,
                                  boolean insecure,
                                  Path localRepoPath,
-                                 boolean offline) {
+                                 boolean offline,
+                                 SSLContext sslContext) {
         this.settings = settings;
         this.mirrorSelector = mirrorSelector;
         this.authSelector = authSelector;
@@ -124,6 +128,7 @@ public class MavenSettingsContext {
         this.insecure = insecure;
         this.localRepoPath = localRepoPath;
         this.offline = offline;
+        this.sslContext = sslContext;
     }
 
     /**
@@ -214,7 +219,62 @@ public class MavenSettingsContext {
 
         return new MavenSettingsContext(settings, mirrorSelector, authSelector, proxySelector,
                 Collections.unmodifiableList(profileRepositories), trustStore, insecure,
-                localRepoPath, offline);
+                localRepoPath, offline, customSslContext(trustStore));
+    }
+
+    /** Authentication carrying the explicit SSLContext under the resolver's ssl.context key. */
+    private record SslContextAuthentication(SSLContext ctx) implements Authentication {
+        @Override
+        public void fill(AuthenticationContext context, String key, Map<String, String> data) {
+            fillContext(context, ctx);
+        }
+
+        @Override
+        public void digest(org.eclipse.aether.repository.AuthenticationDigest digest) {
+            // An empty digest makes resolver treat the repo as having no authentication at all
+            // and skips building the repo AuthenticationContext — which is where ssl.context is
+            // read from. Feed a marker so the context is created.
+            fillDigest(digest);
+        }
+
+        static void fillDigest(org.eclipse.aether.repository.AuthenticationDigest digest) {
+            digest.update("konveyor-ssl-context");
+        }
+
+        static void fillContext(AuthenticationContext context, SSLContext ctx) {
+            context.put(AuthenticationContext.SSL_CONTEXT, ctx);
+        }
+    }
+
+    /**
+     * Builds the SSLContext the resolver transport is told to use explicitly (via the
+     * {@code ssl.context} authentication key), so trust does not depend on when — or whether —
+     * the JVM initialized its default SSL machinery. The transport otherwise snapshots
+     * {@code SSLConnectionSocketFactory.getSystemSocketFactory()} at class-init and
+     * {@code SSLSocketFactory.getDefault()} at default-SSLContext init, both of which ignore
+     * the {@code javax.net.ssl.trustStore} property if they ran first (found by the W10 E2E).
+     */
+    private static SSLContext customSslContext(Path trustStore) {
+        if (trustStore == null) {
+            return null;
+        }
+        try {
+            KeyStore ts = KeyStore.getInstance("JKS");
+            char[] pw = "changeit".toCharArray();
+            try (InputStream is = Files.newInputStream(trustStore)) {
+                ts.load(is, pw);
+            }
+            javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(
+                    javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            tmf.init(ts);
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, tmf.getTrustManagers(), new SecureRandom());
+            return ctx;
+        } catch (Exception e) {
+            LOG.warn("Failed to build custom SSLContext from truststore; falling back to JVM defaults: {}",
+                    e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -244,6 +304,12 @@ public class MavenSettingsContext {
             if (trustStore != null && activeStore == null) {
                 System.setProperty("javax.net.ssl.trustStore", trustStore.toAbsolutePath().toString());
                 System.setProperty("javax.net.ssl.trustStorePassword", "changeit");
+                // The truststore file is JKS (KeyStore.getDefaultType() changed the DEFAULT to
+                // pkcs12 on modern JDKs, and javax.net.ssl.trustStoreType), which defaults to
+                // keystore.type, would otherwise try to parse this JKS file as PKCS12, fail, and
+                // silently fall back to the system cacerts — the custom CA never being trusted.
+                // Found by the W10 E2E (InsecureTlsE2ECaFileTest).
+                System.setProperty("javax.net.ssl.trustStoreType", "JKS");
                 activeTrustStore = trustStore;
             }
             if (insecure && !insecureInitialized) {
@@ -252,6 +318,16 @@ public class MavenSettingsContext {
                 activeInsecure = true;
                 insecureInitialized = true;
             }
+        }
+    }
+
+    /**
+     * Whether {@link #initializeTls} has installed any non-default TLS state (custom truststore
+     * or insecure mode). Tests use this to require a clean state before exercising TLS behavior.
+     */
+    static boolean isTlsInitialized() {
+        synchronized (TLS_LOCK) {
+            return activeTrustStore != null || insecureInitialized;
         }
     }
 
@@ -711,11 +787,34 @@ public class MavenSettingsContext {
             }
 
             RemoteRepository.Builder builder = new RemoteRepository.Builder(target);
-            if (target.getAuthentication() == null && authSelector != null) {
-                Authentication auth = authSelector.getAuthentication(target);
-                if (auth != null) {
-                    builder.setAuthentication(auth);
-                }
+            Authentication auth = target.getAuthentication();
+            if (auth == null && authSelector != null) {
+                auth = authSelector.getAuthentication(target);
+            }
+            Authentication sslCtxAuth = sslContext != null ? new SslContextAuthentication(sslContext) : null;
+            if (auth == null && sslCtxAuth != null) {
+                // Feed the transport our explicit SSLContext: the HTTP connector consumes the
+                // ssl.context authentication key directly (ConnMgrConfig), bypassing the
+                // cached JVM-default SSLSocketFactory that ignores late truststore properties.
+                builder.setAuthentication(sslCtxAuth);
+            } else if (auth != null && sslCtxAuth != null) {
+                // merge: existing credentials + the SSL context
+                Authentication merged = auth;
+                builder.setAuthentication(new Authentication() {
+                    @Override
+                    public void fill(AuthenticationContext context, String key, Map<String, String> data) {
+                        merged.fill(context, key, data);
+                        SslContextAuthentication.fillContext(context, sslContext);
+                    }
+
+                    @Override
+                    public void digest(org.eclipse.aether.repository.AuthenticationDigest digest) {
+                        merged.digest(digest);
+                        SslContextAuthentication.fillDigest(digest);
+                    }
+                });
+            } else if (auth != null) {
+                builder.setAuthentication(auth);
             }
             if (target.getProxy() == null && proxySelector != null) {
                 org.eclipse.aether.repository.Proxy proxy = proxySelector.getProxy(target);

@@ -392,11 +392,37 @@ Status: **done 2026-12-11** (cluster rollback verification below).
 
 ## W10 — Insecure TLS end-to-end proof (R2, Low)
 
+Status: **done 2026-12-11.**
+
 **Provenance.** Initially suspected to be a no-op; **retracted**. `strings` on `maven-resolver-transport-http-1.9.22.jar` shows the transport reads `aether.connector.https.securityMode` with value `insecure`, which `MavenSettingsContext.applyToSession` sets. Only unproven end to end.
 
 **Change.** Integration test with an in-process HTTPS Maven repo using a self-signed certificate (generate it in the test with `keytool` or BouncyCastle-free JDK APIs). Three cases: no flags (fails with a TLS error naming the host), `mavenCaFile` with the cert PEM (succeeds), `mavenInsecure=true` (succeeds). Run through `MavenArtifactDownloader` and `MavenBuildTool`. Do the Gradle variant if Gradle is available in the test container; otherwise document that it was not covered.
 
 **Acceptance.** The test passes; it must fail if you comment out the `securityMode` line in `applyToSession`.
+
+**What was done.**
+- Three-case E2E (`InsecureTlsE2EPlainTest` / `...CaFileTest` / `...InsecureTest` over a shared
+  `InsecureTlsE2EBase`): in-process HTTPS Maven repo (JDK `HttpsServer`) with a keytool-generated
+  self-signed cert (incl. SAN — modern JDK hostname verification rejects SAN-less certs), real
+  `MavenArtifactDownloader` resolution. Plain → PKIX rejection with zero requests served;
+  CaFile → download succeeds; insecure → download succeeds. Cases are separate classes and surefire
+  runs `reuseForks=false` suite-wide (TLS state is process-wide per W5).
+- **Mutation acceptance executed**: commenting out the `securityMode` line makes
+  `insecureModeSucceeds` fail with the same PKIX rejection — the test is a genuine tripwire for it.
+- **Two real bugs found and fixed** (the whole point of R2):
+  1. `javax.net.ssl.trustStoreType` was never set: the truststore file is JKS but the JVM default
+     on modern JDKs is pkcs12 — the custom CA was silently unparsed. (This alone would have broken
+     every real CA-credential deployment.)
+  2. Property timing is unreliable: resolver's HTTP transport snapshots
+     `SSLConnectionSocketFactory.getSystemSocketFactory()` / `SSLSocketFactory.getDefault()` at
+     first use, ignoring truststore properties set later. The context now builds an explicit
+     `SSLContext` from the truststore and attaches it to every effective repository via the
+     resolver's `ssl.context` authentication key (with a digest marker — an empty digest makes the
+     resolver skip the repo's AuthenticationContext entirely).
+- **Gradle variant**: not covered by an E2E in-container (Gradle is not in the ubi9 image; Gradle
+  tests run in CI with network fixtures). Gradle subprocesses receive the truststore via
+  `JAVA_TOOL_OPTIONS`/`GRADLE_OPTS` (W1, property-level tested in MavenSettingsContextTest); the
+  child JVM starts fresh, so the property-timing problem does not apply there.
 
 **Depends on** W5 if W5 changes how TLS settings reach Aether; do W5 first or update this test with it.
 
