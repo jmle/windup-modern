@@ -221,11 +221,15 @@ diff every result vs the Go golden, classify each difference.
 - Comparator is base-dir / decompiler-line / ruleset-version aware, so noise ≠ regressions
 
 **Beyond the differential — gated in CI too:**
-- Dependency parity vs `mvn dependency:tree` and real Gradle (Groovy + Kotlin-DSL, Gradle 7.6 & 9)
+- **Dependency oracle**: resolved graphs diffed against `mvn dependency:tree` / `gradle dependencies`
+  ground truth on a curated 11-app corpus (Gradle 4→9, multi-project, Kotlin-DSL) — **0 missing deps**,
+  and it caught a real bug: `runtimeOnly` Gradle dependencies never reached `java.dependency` rules
 - Binary WAR/EAR/JAR analysis end-to-end; gRPC contract + error-path behaviour
 - Soak / leak (long-lived server), resilience & security, perf **regression gate**
+- **Real-image deployment proof**: full local Hub deployment with the production 1.5 GB Maven index —
+  binary WAR analysis identifies **77 dependency JARs** by SHA-1, source analysis matches the goldens
 
-> Correctness **and** robustness are now **continuously enforced in CI**, not one-time claims.
+> Correctness **and** robustness are **continuously enforced in CI** — and re-proven on a live cluster.
 
 ---
 
@@ -247,6 +251,22 @@ unexplained, and every call we made is there for anyone to review.
 
 ---
 
+## Hardening paid for itself — bugs the new tests caught
+
+Every verification layer below **found a real bug that all previous testing had missed**:
+
+| Layer | What it caught |
+|---|---|
+| Dependency oracle (vs `mvn`/`gradle` truth) | Gradle `runtimeOnly` deps **silently missing** from `java.dependency` rules |
+| TLS E2E (self-signed HTTPS repo) | Custom **CA trust never actually worked** at runtime — 2 bugs: wrong keystore type, resolver caching |
+| Real-image deployment (1.5 GB index) | `strictAssets` validation **OOM'd Init** on the production index |
+| tomcat-legacy E2E (Azure mirror) | BOM transitive resolution + pom line numbers — both ledger entries closed `fixed` |
+
+> The differential catches *our* regressions. These layers catch what the differential can't:
+> absolute correctness against the build tools, the JVM, and the real image.
+
+---
+
 ## Honest trade-off #1 — raw performance (today)
 
 | | Go stack | Native Java |
@@ -256,6 +276,8 @@ unexplained, and every call we made is there for anyone to review.
 
 Real gap — JDTLS has incremental compilation + caching; we parse fresh. **But:**
 
+- **Init→indexed on real apps**: daytrader **0.65 s** · coolstore **1.5 s** · openmrs **2.5 s** for
+  **230k symbols** — openmrs even completes under a **384 MB heap**; JVM sizing is container-aware
 - **92% of wall time is rule evaluation** — the provider isn't the bottleneck
 - **96% of evaluate calls finish <10ms**; provider-side tuning netted **~0s**
 - Dominant cost is **engine-side**: multi-condition OR rules run branches **sequentially**.
@@ -269,11 +291,12 @@ Real gap — JDTLS has incremental compilation + caching; we parse fresh. **But:
 | Gap | Status |
 |---|---|
 | `ENUM` location | **Done** — indexed + unit-tested |
-| BOM-import version resolution | **Done** — recursive + parent-chain; validated vs `mvn dependency:tree` |
-| Dependency `pom.xml` line numbers | **Done** — `GetDependencyLocation` RPC tested |
-| Gradle dependency resolution | **Done** — Groovy **and Kotlin-DSL**; CI across Gradle 7.6 & 9 |
+| BOM-import version resolution | **Done** — E2E on the real Spring Boot chain; both ledger entries **`fixed`** |
+| Dependency `pom.xml` line numbers | **Done** — exact golden lines verified in-cluster |
+| Gradle dependency resolution | **Done** — Groovy **and Kotlin-DSL**, compile + runtime classpaths, Gradle 4→9 |
 | Gradle dependency-**source** download | **Done** — the Go feature; version-aware, CI-gated |
-| Binary **WAR / EAR / JAR** analysis | **Done** — decompile + index + deps; validated on real apps |
+| Binary **WAR / EAR / JAR** analysis | **Done** — kantra container + containerless + Hub `mvn://` all verified |
+| Maven settings / credentials / custom CA | **Done** — Maven-identical parsing; CA **proven E2E** (2 real bugs found & fixed) |
 | Default (empty) location narrower than Go | Minor, open |
 
 The confirmed provider bugs are **fixed and regression-tested**; correctness is gated by the differential.
@@ -286,14 +309,20 @@ The confirmed provider bugs are **fixed and regression-tested**; correctness is 
 
 **Hardening** — ✅ done & **gated**
 - Soak / leak (long-lived server), resilience & security, perf **regression gate** — all in CI
-- Gradle parity (Groovy + Kotlin-DSL + source download), binary WAR/EAR, matching oracle
+- Dependency oracle vs `mvn dependency:tree` / `gradle dependencies`, binary input paths, matching oracle
+
+**Production-readiness** — ✅ done
+- Maven settings parity per workspace, `strictAssets` fail-loud posture, JVM sizing proven on large artifacts
+- Provider **identity** on every startup (`version + git commit` in each task log) and a
+  **rollback runbook verified live**: flag off → Extension deleted → queued tasks fail clearly →
+  old analyses stay readable
 
 **Remaining**
-- Finish the compatibility matrix — full-mode & `mvn://` across Java 8/17/21
-- Parity-ledger **sign-off** (a review step, not new code)
+- Compatibility matrix — full mode across Java 8/17/21 bytecode
+- Downstream build (PNC vs Konflux) — **blocked on the downstream build method decision**
 - **Parallel OR-condition evaluation** in analyzer-lsp — biggest perf lever, **helps all providers**
 
-> Correctness *and* hardening are settled; what's left is matrix breadth + a shared engine win.
+> Correctness, hardening *and* operations are settled; what's left is matrix breadth + a shared engine win.
 
 ---
 
@@ -303,9 +332,9 @@ The confirmed provider bugs are **fixed and regression-tested**; correctness is 
 
 Adopt the native Java provider as the **go-forward Java analysis path**.
 
-Correctness is **proven and continuously gated** — differential vs koncur `main`, on CLI **and** Tackle Hub, **0 regressions**. Non-functional **hardening is also done and gated** (soak, resilience, perf-regression), and **Maven + Gradle (Groovy/Kotlin-DSL) + binary** parity is covered.
+Correctness is **proven and continuously gated** — differential vs koncur `main`, on CLI **and** Tackle Hub, **0 regressions**. Hardening is **done and gated** (soak, resilience, perf-regression, dependency oracle), **Maven + Gradle + binary** parity is covered, and it's **operable**: provider identity in every log, strict-asset fail-loud posture, and a **rollback verified on a live cluster**.
 
-Remaining work is **matrix breadth** + the engine-side **parallel-OR** change — biggest perf win, helps everyone.
+Remaining work is **matrix breadth** + the downstream build decision + the engine-side **parallel-OR** change — biggest perf win, helps everyone.
 
 <br>
 
