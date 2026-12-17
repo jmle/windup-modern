@@ -112,6 +112,23 @@ class StrictAssetsTest {
     }
 
     @Test
+    void largeCommentPrefixWithEntryAtEndIsUsable() throws IOException {
+        // Streaming regression: AssetValidation must not read the whole asset into memory (the
+        // production maven-index.txt is ~1.5 GB; a readAllLines there OOMs Init).
+        Path labels = tempDir.resolve("big-labels.index");
+        StringBuilder sb = new StringBuilder(200_000 * 8);
+        for (int i = 0; i < 200_000; i++) {
+            sb.append("# filler line ").append(i).append('\n');
+        }
+        sb.append("^org\\.example\\..*\n");
+        Files.writeString(labels, sb);
+
+        WorkspaceContext ctx = new WorkspaceContext(0, tempDir.toString(), "source-only",
+                config(labels.toString(), null, true), 10);
+        assertThat(ctx).isNotNull();
+    }
+
+    @Test
     void unconfiguredAssetsNeverFail() {
         assertThatCode(() -> new WorkspaceContext(0, tempDir.toString(), "source-only",
                 config(null, null, true), 10))

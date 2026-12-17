@@ -44,20 +44,21 @@ public final class AssetValidation {
         if (!Files.isReadable(path)) {
             return new Asset(name, path, false, "not readable");
         }
-        List<String> lines;
-        try {
-            lines = Files.readAllLines(path);
+        // Stream, and stop at the first entry: maven-index.txt is ~1.5 GB in production images —
+        // reading it into a List here is an OutOfMemoryError (found by deploying the real image,
+        // 2026-12-17). Only the "zero entries" question is asked, so one qualifying line suffices.
+        try (java.io.BufferedReader reader = Files.newBufferedReader(path)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String trimmed = line.trim();
+                if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                    return new Asset(name, path, true, null);
+                }
+            }
         } catch (IOException e) {
             return new Asset(name, path, false, "unreadable: " + e.getMessage());
         }
-        long entries = lines.stream()
-                .map(String::trim)
-                .filter(l -> !l.isEmpty() && !l.startsWith("#"))
-                .count();
-        if (entries == 0) {
-            return new Asset(name, path, false, "contains no entries");
-        }
-        return new Asset(name, path, true, null);
+        return new Asset(name, path, false, "contains no entries");
     }
 
     /**
